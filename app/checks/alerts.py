@@ -95,7 +95,7 @@ def group_one() -> tuple[int, list[Fault]]:
 
 
 def group_two() -> tuple[int, list[Fault]]:
-    """Broken monitoring, and an API that cannot find its table."""
+    """Parts of the monitoring stop."""
     ksm = "deploy/monitoring-kube-state-metrics"
     return cluster.new_event(1_000_000), [
         Fault(
@@ -109,12 +109,6 @@ def group_two() -> tuple[int, list[Fault]]:
             "stop kube-state-metrics",
             scale(ksm, 0, "monitoring"),
             scale(ksm, 1, "monitoring"),
-        ),
-        Fault(
-            "HighErrorRate",
-            "rename the orders table",
-            sql("ALTER TABLE orders RENAME TO orders_gone"),
-            sql("ALTER TABLE orders_gone RENAME TO orders"),
         ),
     ]
 
@@ -138,6 +132,19 @@ def group_three() -> tuple[int, list[Fault]]:
             lambda: cluster.kubectl("delete", "deployment", "crash-test"),
         ),
         Fault("ApiDown", "stop every API pod", scale("deploy/api", 0), scale("deploy/api", 2)),
+    ]
+
+
+def group_four() -> tuple[int, list[Fault]]:
+    """The API and the monitor run, but their queries fail."""
+    return cluster.new_event(1_000_000), [
+        Fault(
+            "HighErrorRate",
+            "rename the orders table",
+            sql("ALTER TABLE orders RENAME TO orders_gone"),
+            sql("ALTER TABLE orders_gone RENAME TO orders"),
+        ),
+        Fault("SeatCheckMissing", "same fault, monitor still up", lambda: None, lambda: None),
     ]
 
 
@@ -172,13 +179,22 @@ def run(prom: Prometheus, manager: str, event: int, faults: list[Fault]) -> bool
         time.sleep(3)
         try:
             for fault in faults:
-                started[fault.alert] = time.time()
+                at = time.time()
                 fault.start()
+                started[fault.alert] = at
             wait_for(prom.firing, see_firing, lambda: expected <= fired.keys() & delivered)
         finally:
+            # One failed repair must not stop the others. A fault that never began needs none.
+            problems = []
             for fault in faults:
-                fault.repair()
-                repaired[fault.alert] = time.time()
+                if fault.alert in started:
+                    try:
+                        fault.repair()
+                    except Exception as error:
+                        problems.append(error)
+                    repaired[fault.alert] = time.time()
+            if problems:
+                raise ExceptionGroup("repairs that failed", problems)
         wait_for(prom.firing, see_cleared, lambda: fired.keys() <= cleared.keys())
     wait_for(prom.firing, lambda _: None, lambda: not prom.firing())
 
@@ -195,10 +211,11 @@ def run(prom: Prometheus, manager: str, event: int, faults: list[Fault]) -> bool
     return expected == fired.keys() == cleared.keys() and expected <= delivered
 
 
-groups = [group_one, group_two, group_three]
-chosen = [int(n) for n in sys.argv[1:]] or [1, 2, 3]
+groups = [group_one, group_two, group_three, group_four]
+chosen = [int(n) for n in sys.argv[1:]] or [1, 2, 3, 4]
 with prometheus() as prom, forward("service/alertmanager-operated", 19093, 9093) as manager:
     passed = [run(prom, manager, *groups[n - 1]()) for n in chosen]
     cluster.check_seats()
+    cluster.check_monitoring_pods()
 print("PASS" if all(passed) else "FAIL")
 sys.exit(not all(passed))

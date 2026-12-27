@@ -4,14 +4,16 @@
 
 ## Check
 
-1. List the affected events: `kubectl exec deploy/api -- tickets check-seats`. `active` above `capacity` means oversold. Otherwise only the count is wrong.
+1. List the affected events: `kubectl exec deploy/monitor -- tickets check-seats`. `active` above `capacity` means oversold. Otherwise only the count is wrong.
 2. Look for a cause: a recent deploy (`helm history tickets`), or a manual database change.
 
 ## Mitigate
 
 1. If a release started within the last hour, roll it back first.
-2. If `active` is above `capacity`, stop sales of that event by setting `capacity` to `reserved`, then decide with the business which buyers to contact.
-3. If only the count is wrong, correct it in one statement: `UPDATE events e SET reserved = (SELECT count(*) FROM orders o WHERE o.event_id = e.id AND o.status IN ('pending', 'confirmed')) WHERE e.id = <id>;`. Scale the API and workers to zero first, so no order changes in between.
+2. Stop all sales: `kubectl scale deploy/api --replicas=0`. Leave the workers running until no order is pending. A declined payment frees a seat, so changing the event earlier would let it sell again.
+3. If `active` is above `capacity`, close the event: `UPDATE events SET capacity = <active>, reserved = <active> WHERE id = <id>;`. Decide with the business which buyers to contact.
+4. If only the count is wrong, correct it: `UPDATE events e SET reserved = (SELECT count(*) FROM orders o WHERE o.event_id = e.id AND o.status IN ('pending', 'confirmed')) WHERE e.id = <id>;`.
+5. Run the check from step 1 again, then start sales: `kubectl scale deploy/api --replicas=2`.
 
 ## Roll back
 

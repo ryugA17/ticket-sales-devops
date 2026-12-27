@@ -13,9 +13,10 @@ fi
 k wait --for=condition=Ready nodes --all --timeout=180s
 k apply -k deploy/metrics-server >/dev/null
 
+# Passwords go through stdin, because other users can read command arguments.
 random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 k get secret tickets-db >/dev/null 2>&1 ||
-  k create secret generic tickets-db --from-literal=password="$(random_password)"
+  k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
 
 STACK=kube-prometheus-stack-96.11.0
 STACK_SHA256=ac896d7acdda6d1e90abef05eb2006720c225deeb0eff77ac204b1ae65b61e03
@@ -29,7 +30,7 @@ fi
 k get namespace monitoring >/dev/null 2>&1 || k create namespace monitoring
 k get secret -n monitoring grafana-admin >/dev/null 2>&1 ||
   k create secret generic -n monitoring grafana-admin \
-    --from-literal=admin-user=admin --from-literal=admin-password="$(random_password)"
+    --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin < <(random_password)
 helm upgrade --install monitoring "./$STACK_FILE" -n monitoring -f deploy/monitoring/values.yaml \
   --wait --timeout 8m >/dev/null
 k apply -k deploy/monitoring/logs >/dev/null
