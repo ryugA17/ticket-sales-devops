@@ -36,13 +36,13 @@ def concurrency(request):
 
 @pytest.fixture
 def work(database_url, concurrency):
-    """Run a worker until it finds nothing to claim. Returns how many orders it claimed."""
+    """Run a worker until it finds nothing to claim or reaches the limit. Returns its claims."""
     with create_pool(Settings(database_url=database_url, pool_size=4)) as pool:
 
-        def _work(pay, concurrency=concurrency):
+        def _work(pay, concurrency=concurrency, limit=100):
             claimed = 0
             with Worker(pool, pay, LONG_CLAIM, concurrency) as worker:
-                while worker.step():
+                while claimed < limit and worker.step():
                     claimed += 1
             return claimed
 
@@ -177,12 +177,12 @@ def test_slow_worker_and_its_replacement_agree(db, order_id, slow_result, work):
         assert resume.wait(10)
         return slow_result(order)
 
-    slow_worker = threading.Thread(target=work, args=(slow,))
+    slow_worker = threading.Thread(target=work, args=(slow,), kwargs={"limit": 1})
     slow_worker.start()
     try:
         assert paying.wait(10)
         expire_claim(db, order_id)
-        work(declined)
+        assert work(declined) == 1
     finally:
         resume.set()
         slow_worker.join(10)

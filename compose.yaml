@@ -42,10 +42,12 @@ services:
   worker:
     <<: *app
     command: ["worker"]
+    stop_grace_period: 30s
     environment:
       <<: *app-env
       PAYMENT_SECONDS: ${PAYMENT_SECONDS:-0.05}
       CLAIM_SECONDS: ${CLAIM_SECONDS:-30}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
     depends_on:
       migrate: {condition: service_completed_successfully}
 

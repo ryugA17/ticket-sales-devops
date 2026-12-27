@@ -13,11 +13,11 @@ _CONNECTION = {
 }
 
 
-def create_pool(settings: Settings, size: int) -> ConnectionPool:
+def create_pool(settings: Settings) -> ConnectionPool:
     return ConnectionPool(
         settings.database_url,
-        min_size=min(2, size),
-        max_size=size,
+        min_size=min(2, settings.pool_size),
+        max_size=settings.pool_size,
         timeout=5,
         kwargs=_CONNECTION,
         check=ConnectionPool.check_connection,

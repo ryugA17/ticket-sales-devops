@@ -55,7 +55,7 @@ def _view(order: orders.Order) -> OrderView:
 
 
 def create_app(settings: Settings) -> FastAPI:
-    pool = create_pool(settings, settings.pool_size)
+    pool = create_pool(settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
