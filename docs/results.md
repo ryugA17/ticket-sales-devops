@@ -69,29 +69,37 @@ Same machine, users and wait time. Prometheus, Alertmanager, Grafana, Loki and A
 
 ![Dashboard during a run with 20 users, a few minutes after the alert tests](images/dashboard.png)
 
-**Time from fault to alert.** Each fault was real and was repaired afterwards. One measurement per alert, checked every second. Every alert also reached Alertmanager. Run it with `make alerts`.
+**Time from fault to alert.** Each fault was real and was repaired afterwards. Every alert also reached Alertmanager. The times are checked every second. Run it with `make alerts`.
 
-| Alert | Level | Fault | Fired after | Cleared after the repair |
-| --- | --- | --- | --- | --- |
-| SeatCountMismatch | SEV1 | Add 1 to one seat count by hand | 20 s | 14 s |
-| ApiDown | SEV1 | Stop every API pod | 50 s | 29 s |
-| SeatCheckMissing | SEV2 | Stop the monitor | 83 s | 14 s |
-| SeatCheckMissing | SEV2 | Monitor runs, but its query fails | 70 s | 14 s |
-| MonitoringDataMissing | SEV2 | Stop kube-state-metrics | 83 s | 29 s |
-| HighErrorRate | SEV2 | Rename the orders table | 97 s | 120 s |
-| HighLatency | SEV2 | Hold the lock of a hot event | 94 s | 88 s |
-| OrderBacklog | SEV2 | Stop every payment worker | 110 s | 29 s |
-| PodCrashLooping | SEV3 | Start a pod that always crashes | 50 s | 14 s |
-| NodeNotReady | SEV3 | Stop an app node | 125 s | 28 s |
+The two time columns come from **one run** on the reviewed code. Earlier runs of the same fault are listed apart, because the code review changed four of the rules after them.
 
-MonitoringDataMissing also fired while every API pod and worker was stopped, as it should.
+| Alert | Level | Fault | Fired after | Cleared after the repair | Earlier runs, fired after | Runs in total |
+| --- | --- | --- | --- | --- | --- | --- |
+| SeatCountMismatch | SEV1 | Add 1 to one seat count by hand | 13 s | 13 s | 19 s, 20 s | 3 |
+| ApiDown | SEV1 | Stop every API pod | 51 s | 14 s | 50 s | 2 |
+| SeatCheckMissing | SEV2 | Stop the monitor | 97 s | 29 s | 83 s | 2 |
+| SeatCheckMissing | SEV2 | Monitor runs, but its query fails | 82 s | 28 s | 70 s | 2 |
+| MonitoringDataMissing | SEV2 | Stop kube-state-metrics | 97 s | 14 s | 83 s | 2 |
+| HighErrorRate | SEV2 | Rename the orders table | 97 s | 119 s | 97 s | 2 |
+| HighLatency | SEV2 | Hold the lock of a hot event | 87 s | 88 s | 94 s, 94 s | 3 |
+| OrderBacklog | SEV2 | Stop every payment worker | 111 s | 28 s | 110 s | 2 |
+| PodCrashLooping | SEV3 | Start a pod that always crashes | 51 s | 14 s | never, then 50 s | 3 |
+| NodeNotReady | SEV3 | Stop an app node | 118 s | 27 s | 124 s, 125 s | 3 |
+
+Two or three runs show the rough size of each delay, not its spread. PodCrashLooping never fired in its first run. That rule was replaced. MonitoringDataMissing also fired while every API pod and worker was stopped, as it should.
+
+**Five rollbacks under load, client retries off.** 36,879 orders sent, 0 failed requests, 0 lost orders.
+
+**Monitoring pods.** After the alert faults and the rollbacks, none of the 11 monitoring containers had restarted, and the kernel had killed nothing in them for using too much memory.
 
 **Quiet when healthy.** Run it with `make quiet`.
 
-- 60 seconds with 20 users: 12,165 orders sent, 0 failed requests, 0 lost orders.
-- A deploy and a rollback under load: 14,390 orders sent, 0 failed requests, 0 lost orders.
-- No alert fired or was pending in the whole 237 seconds.
-- During the 60 seconds, the one-query seat check ran 1,746 times with 0 false mismatches. The same numbers read in two queries gave 205 false mismatches in 1,746 checks.
+- 60 seconds with 20 users: 12,203 orders sent, 0 failed requests, 0 lost orders.
+- A deploy and a rollback under load: 15,992 orders sent, 0 failed requests, 0 lost orders.
+- No alert fired or was pending in the whole 247 seconds.
+- During the 60 seconds, the one-query seat check ran 791 times with 0 false mismatches. The same numbers read in two queries gave 99 false mismatches in 791 checks.
+
+These numbers are from the reviewed code. An earlier run had the same outcome.
 
 **Latency.** The limits are the PR2 medians plus 10 ms. Failed requests: 0. Lost orders: 0.
 
