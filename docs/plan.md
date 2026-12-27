@@ -154,15 +154,18 @@ Files: `deploy/chart/` rules and dashboards, `docs/runbooks/`
 - [x] The dashboard is a file in the chart. A screenshot is in `docs/images/dashboard.png`.
 
 ### PR4. Test users and scaling
-Files: `load/`, chart autoscaling
-- [ ] Locust users browse, buy and poll their order. Load steps through 50, 100, 200, 500 and 1,000 users, 5 minutes each. The run stops at the first missed target.
-- [ ] Users wait a random 1 to 3 seconds between actions. Reports give orders per second as well as users.
-- [ ] Capacity steps start with far more tickets than the run can sell, and fail if any event sells out. Sell-out is a separate test. Latency for 201 and 409 is reported separately.
-- [ ] Compare one hot event with 100 events at the same load. If the event row is the limit, show it with Postgres lock waits, fix it and rerun. The likely fix is splitting the seat count over several rows.
-- [ ] Measure with fixed replicas first. Then add a Horizontal Pod Autoscaler for the API. Scale workers on order backlog, or use a fixed, measured count. Never scale them on CPU, because they mostly wait for payments. Set the database pool sizes. The total must stay below the Postgres connection limit and counts API and worker pods at maximum, extra rollout pods, the migration job, monitoring, and connections reserved for admins.
-- [ ] Unit: a test checks that connection limit rule against the values files.
-- [ ] Live: API pods increase under load and return to the minimum afterward. Oversold tickets stay at 0.
-- [ ] Perf: report the highest passing step before and after autoscaling, and name what limited each run. Fails if autoscaling lowers the passing step.
+Files: `app/checks/capacity.py`, `app/checks/locustfile.py`, `app/checks/autoscale.py`, chart autoscaling
+- [x] Locust users browse, buy and poll their order. Load rises until p95 or errors miss the target. Short steps find the edge, and the steps at the edge run for 5 minutes.
+- [x] Users wait a random 1 to 3 seconds between actions. Reports give orders per second as well as users.
+- [x] Capacity steps start with far more tickets than the run can sell, and fail if any event sells out. Sell-out is a separate test. Latency for 201 and 409 is reported separately, and a 409 never counts as an order.
+- [x] Compare one hot event with 100 events at the same load, with Postgres lock waits.
+- [x] Record Locust's CPU and free laptop memory. Stop below 2 GB.
+- [x] Measure with fixed replicas first. Then add a Horizontal Pod Autoscaler for the API, using metrics-server. Workers use a fixed, measured count, never CPU. The total of all connection pools stays below the Postgres limit, with every pod counted twice for a rollout, plus the migration job, monitoring, and connections reserved for admins.
+- [x] Unit: a test checks that connection limit rule against the values files.
+- [x] Live: API pods increase under load and return to the minimum afterward. Oversold tickets stay at 0.
+- [x] Perf: report the highest passing step before and after autoscaling, and name what limited each run. Fails if autoscaling lowers the passing step.
+- [x] Record which alerts fired and whether each was correct.
+- [ ] Left open: the row of one hot event limits its sales to about 500 orders per second. The biggest limit, API capacity, was fixed first. The likely fix is a shorter lock or a seat count split over several rows.
 
 ### PR5. Incident bot and process
 Files: `incident/bot/`, `docs/incident-process.md`, `docs/incidents/TEMPLATE.md`

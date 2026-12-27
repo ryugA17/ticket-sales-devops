@@ -121,3 +121,72 @@ PR3 is not faster. The two versions were not measured side by side, so the diffe
 The monitoring pods use 1,064 MiB of the last figure. Grafana is the largest with 474 MiB, two helper containers included. The machine still had 6.2 GB available for Locust in PR4. Every monitoring container has a memory limit. Metrics are kept for 2 days or 1 GB, and logs for 48 hours.
 
 **Known limits.** If Prometheus itself or the whole `infra` node stops, nothing reports it, because every alert depends on them. Alerts have no receiver until PR5.
+
+## PR4 load tests and autoscaling, 28 December 2026
+
+Everything runs on one laptop: Intel i7-13700HX, 24 threads, 15 GB of memory. The cluster, the monitoring and Locust share it.
+
+**How it is measured.** A Locust user opens an event, buys a ticket and looks at the order, with a random 1 to 3 seconds between actions. No request is retried. A step passes when p95 for `POST /orders` is below 500 ms, at most 0.5% of requests fail, and no order stays pending for 30 seconds. Users are raised in steps of 1,000, so the true limit lies between the last pass and the first miss. Each step at the limit was held for 5 minutes, once. Run it with `make capacity`.
+
+**Highest load that passed**
+
+| Test | Before: 2 fixed API pods, 2 workers | After: 2 to 6 API pods, 3 workers |
+| --- | --- | --- |
+| 100 events | 2,000 users, 331 orders/s | 5,000 users, 785 orders/s |
+| One hot event | 2,000 users, 330 orders/s | 3,000 users, 496 orders/s |
+
+**Every 5-minute step.** p95 is measured by Locust. "Lock waits" is the average number of database sessions that wait for another order's transaction.
+
+| Test | Users | Result | p50 | p95 | p99 | Orders/s | Cores per API pod | Postgres cores | Lock waits | Failed requests | Lost orders | 409 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Before, 100 events | 2,000 | pass | 14 | 59 ms | 85 | 331 | 0.91 to 0.95 | 0.56 | 0 | 0 of 298,507 | 0 | 0 |
+| Before, 100 events | 3,000 | missed | 98 | 630 ms | 780 | 461 | 1.03 to 1.08 | 0.66 | 0 | 0 of 416,254 | 0 | 0 |
+| Before, hot event | 2,000 | pass | 15 | 66 ms | 95 | 330 | 0.84 to 0.94 | 0.61 | 1.0 | 0 of 298,292 | 0 | 0 |
+| Before, hot event | 3,000 | missed | 330 | 1,000 ms | 1,200 | 420 | 0.96 to 1.10 | 1.12 | 6.4 | 0 of 379,361 | 0 | 0 |
+| After, 100 events | 4,000 | pass | 9 | 43 ms | 68 | 663 | 0.77 to 0.83 | 1.35 | 0 | 0 of 598,937 | 0 | 0 |
+| After, 100 events | 5,000 | pass | 120 | 370 ms | 520 | 785 | 1.07 to 1.12 | 1.92 | 0 | 0 of 709,525 | 0 | 0 |
+| After, hot event | 3,000 | pass | 13 | 73 ms | 110 | 496 | 0.60 to 0.70 | 1.47 | 4.4 | 0 of 448,075 | 0 | 0 |
+| After, hot event | 4,000 | missed | 1,700 | 3,600 ms | 4,900 | 369 | 0.42 to 0.51 | 3.03 | 17.1 | 0 of 333,002 | 0 | 0 |
+
+With 6,000 users and 100 events, a one-minute step missed the target with p95 1,300 ms. It ran before the scaling threshold was lowered, with the same 6 pods.
+
+**What limits it**
+
+- **Before: the API pods.** One pod is one Python process, which uses about one core and no more, although its limit is 2. Both pods sat at 1.0 to 1.1 cores while Postgres used 0.7 of its 4. Adding pods moved the limit, which confirms it.
+- **After, 100 events: still the API pods**, now six of them at 1.1 cores. More pods need more database connections. The limit of 100 is used up by the worst case.
+- **After, one hot event: the event's row.** The API pods are half idle, while 17 sessions queue for the same row. More load makes it worse: 369 orders/s at 4,000 users, against 496 at 3,000. This is not fixed in PR4.
+- **Not Locust.** Its busiest process used 25% of one core. **Not the laptop.** CPU was at most 62% busy, and at least 4.7 GB of memory was available. The test stops below 2 GB.
+
+**Workers use a fixed count.** They mostly wait for payments, so their CPU does not show a backlog. One 10-second sample each: 1 worker finishes 276 orders/s, 2 finish 563, 3 finish 853. Six API pods accept 785, so the count is 3. Two workers fell behind at 650 orders/s in an earlier run, with up to 3,528 orders pending.
+
+**A sudden jump** from 0 to 4,000 users in 20 seconds, with `make autoscale`. Pods went from 2 to 6 in 47 seconds, and back to 2 about two minutes after the load ended. While pods were missing, buyers waited: p95 over the 150 seconds was 880 ms, which misses the target. 0 of 277,026 requests failed and no order was lost. With the first threshold of 600m CPU it took 137 seconds, because buyers keep their connections and new pods stay idle at first. The threshold is now 400m.
+
+**Selling out.** 1,500 users, one event with 8,000 seats. 22,326 orders sent, 8,000 accepted, 14,326 sold out (409), 0 failed, 0 lost. Seats taken: 8,000 of 8,000. p95 was 54 ms for accepted orders and 28 ms for sold out replies.
+
+**Alerts during the load tests**
+
+| Run | Alert | Correct |
+| --- | --- | --- |
+| Before, 100 events, 3,000 users | HighLatency | Yes, p95 in the API was 860 ms |
+| Before, hot event, 3,000 users | HighLatency | Yes, 1,014 ms |
+| After, hot event, 4,000 users | HighLatency | Yes, 4,733 ms |
+| Jump to 4,000 users | HighLatency | Yes, 952 ms until enough pods ran |
+| Every 5-minute step that passed, and the sell-out | none | Yes |
+
+The one-minute steps that missed the target raised no alert. The alert needs more than a minute of high latency, so this is expected. An early test showed HighLatency at the start of an easy step. It was left over from the overload just before it. The test now waits until no alert is active.
+
+**Earlier checks, run again with autoscaling on.** No request failed and no order was lost in any of them.
+
+- Median p95 at 20 users is 21.5 ms with one API pod (limit 35.3 ms) and 16.0 ms with two (limit 31.1 ms).
+- Five rollbacks with client retries off: 50,197 orders sent, 0 failed requests, 0 lost orders.
+- A normal run, a deploy and a rollback: 32,822 orders sent, 0 failed requests, 0 lost orders, no alert fired.
+- Every alert fired for its real fault and cleared, one more run each. Fired after: SeatCountMismatch 24 s, ApiDown 52 s, SeatCheckMissing 96 s (monitor stopped) and 81 s (query fails), MonitoringDataMissing 96 s, HighErrorRate 96 s, HighLatency 98 s, OrderBacklog 111 s, PodCrashLooping 66 s, NodeNotReady 129 s.
+- No monitoring container restarted or ran out of memory.
+
+**Mistakes found on the way**
+
+- The first version of the test opened a new connection for each visit. Closed connections hold a port for a minute, and the laptop ran out of its 28,232 ports at about 470 visits per second. Those runs at 3,000 users were thrown away. Buyers now reconnect after about 10 visits, and a step fails if ports run short.
+- One-minute steps were too kind. Two pods passed 3,000 users for one minute with p95 310 ms, but missed the target over five.
+- One run reported 0 lost orders although Locust's own counts were missing. Its result was thrown away. Missing counts now stop the test.
+
+**Known limits.** Everything shares one machine, so these numbers are not a forecast for a real cluster. Switching autoscaling on in a running release drops the API to one pod for a moment, once. Later deploys keep the autoscaler's pod count. The seat check reads every order. It took 233 ms at about 490,000 orders, and it stops working at 5 seconds, so it needs an index or an archive before the table grows about 20 times, if its time grows with the table.
