@@ -1,3 +1,6 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -56,3 +59,42 @@ def test_metrics_count_orders_by_result(buy, client, new_event):
 
     assert 'http_requests_total{method="POST",route="/orders",status="201"}' in text
     assert 'http_requests_total{method="POST",route="/orders",status="409"}' in text
+
+
+def test_health_check_answers_while_the_database_is_down():
+    settings = Settings(database_url="postgresql://nobody@127.0.0.1:1/none")
+    path = "/orders/00000000-0000-0000-0000-000000000000"
+    with TestClient(create_app(settings)) as client, ThreadPoolExecutor(60) as pool:
+        blocked = [pool.submit(client.get, path) for _ in range(60)]
+        time.sleep(0.5)
+        started = time.monotonic()
+        assert client.get("/healthz").status_code == 200
+        assert time.monotonic() - started < 1
+        assert {call.result().status_code for call in blocked} == {503}
+
+
+def test_orders_work_right_after_the_database_drops_connections(buy, db, new_event):
+    event = new_event(capacity=5)
+    assert buy(event, "k1").status_code == 201
+    db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND pid <> pg_backend_pid()"
+    )
+    assert [buy(event, f"after-{n}").status_code for n in range(3)] == [201, 201, 201]
+
+
+def test_unknown_http_methods_share_one_metric(client):
+    for method in ("AAAA", "AAAB"):
+        assert client.request(method, "/orders").status_code == 405
+    text = client.get("/metrics").text
+    assert "AAA" not in text
+    assert 'method="other"' in text
+
+
+def test_unencodable_user_id_is_rejected(client):
+    response = client.post(
+        "/orders",
+        content=b'{"event_id": 1, "user_id": "\\ud800"}',
+        headers={"Idempotency-Key": "k1", "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422

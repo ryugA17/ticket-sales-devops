@@ -6,10 +6,10 @@ import time
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg_pool import ConnectionPool
 
 from tickets import payments
 from tickets.config import Settings
+from tickets.db import create_pool
 from tickets.orders import claim_next, finish
 
 MAX_ATTEMPTS = 5
@@ -41,13 +41,7 @@ def run(settings: Settings) -> None:
         time.sleep(settings.payment_seconds)
         return "declined" if random.random() < settings.payment_fail_rate else "paid"  # noqa: S311
 
-    with ConnectionPool(
-        settings.database_url,
-        min_size=1,
-        max_size=1,
-        kwargs={"autocommit": True},
-        check=ConnectionPool.check_connection,
-    ) as pool:
+    with create_pool(settings, 1) as pool:
         log.info("worker started")
         while not stop.is_set():
             try:

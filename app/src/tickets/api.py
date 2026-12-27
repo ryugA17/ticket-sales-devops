@@ -6,13 +6,16 @@ from uuid import UUID
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from psycopg.rows import dict_row
-from psycopg_pool import ConnectionPool, PoolTimeout
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
 
 from tickets import orders
 from tickets.config import Settings
+from tickets.db import create_pool
 from tickets.migrate import schema_is_ready
 
 REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
@@ -22,6 +25,8 @@ LATENCY = Histogram(
     ["method", "route", "status"],
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
 )
+
+METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 
 class NewOrder(BaseModel):
@@ -50,14 +55,7 @@ def _view(order: orders.Order) -> OrderView:
 
 
 def create_app(settings: Settings) -> FastAPI:
-    pool = ConnectionPool(
-        settings.database_url,
-        min_size=min(2, settings.pool_size),
-        max_size=settings.pool_size,
-        timeout=5,
-        kwargs={"autocommit": True, "connect_timeout": 3},
-        open=False,
-    )
+    pool = create_pool(settings, settings.pool_size)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -77,7 +75,8 @@ def create_app(settings: Settings) -> FastAPI:
             return response
         finally:
             route = getattr(request.scope.get("route"), "path", "unmatched")
-            labels = (request.method, route, str(status))
+            method = request.method if request.method in METHODS else "other"
+            labels = (method, route, str(status))
             REQUESTS.labels(*labels).inc()
             LATENCY.labels(*labels).observe(time.perf_counter() - started)
 
@@ -85,6 +84,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.exception_handler(psycopg.OperationalError)
     def database_unavailable(_request: Request, _error: Exception) -> Response:
         return Response(status_code=503, headers={"Retry-After": "1"})
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_request(_request: Request, error: RequestValidationError) -> Response:
+        # The default reply repeats the input, which may not be valid UTF-8.
+        problems = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in error.errors()]
+        return JSONResponse({"detail": problems}, status_code=422)
 
     @app.post("/orders", status_code=201)
     def create_order(
@@ -126,7 +131,7 @@ def create_app(settings: Settings) -> FastAPI:
         return EventView(**event)
 
     @app.get("/healthz")
-    def healthz() -> dict[str, str]:
+    async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/readyz")
@@ -141,7 +146,7 @@ def create_app(settings: Settings) -> FastAPI:
         return {"status": "ready"}
 
     @app.get("/metrics")
-    def metrics() -> Response:
+    async def metrics() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     return app
