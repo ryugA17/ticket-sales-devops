@@ -1,0 +1,35 @@
+image:
+  repository: tickets
+  tag: ""  # required
+
+api:
+  replicas: 2
+  poolSize: 10
+  nodePort: null  # set to publish the API on a port of every node
+  resources:
+    requests: {cpu: 250m, memory: 128Mi}
+    limits: {cpu: "2", memory: 256Mi}
+
+worker:
+  replicas: 2
+  # Measured: one replica at 16 finishes 276 orders/s. 20 test users send about 179/s.
+  concurrency: 16
+  poolSize: 4
+  paymentSeconds: 0.05
+  claimSeconds: 30
+  resources:
+    requests: {cpu: 100m, memory: 96Mi}
+    limits: {cpu: "1", memory: 192Mi}
+
+postgres:
+  image: postgres:18-alpine
+  storage: 2Gi
+  # A Secret with the key "password". It must exist before the first install.
+  passwordSecret: tickets-db
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {cpu: "4", memory: 1Gi}
+
+nodeSelector:
+  app: {}
+  postgres: {}

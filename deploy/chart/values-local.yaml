@@ -1,0 +1,6 @@
+api:
+  nodePort: 30080
+
+nodeSelector:
+  app: {tickets/role: app}
+  postgres: {tickets/role: infra}

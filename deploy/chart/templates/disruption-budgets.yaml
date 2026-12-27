@@ -1,0 +1,11 @@
+{{- range $component := list "api" "worker" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $component }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "tickets.labels" (dict "component" $component) | nindent 6 }}
+{{- end }}

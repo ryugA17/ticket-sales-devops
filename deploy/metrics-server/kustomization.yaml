@@ -1,0 +1,11 @@
+# components.yaml is the unchanged release file for metrics-server v0.9.2.
+resources: [components.yaml]
+patches:
+  - target: {kind: Deployment, name: metrics-server}
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --kubelet-insecure-tls  # kind nodes use self-signed certificates
+      - op: add
+        path: /spec/template/spec/nodeSelector/tickets~1role
+        value: infra

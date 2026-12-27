@@ -1,0 +1,4 @@
+apiVersion: v2
+name: tickets
+description: Ticket sales API, payment worker and Postgres
+version: 0.1.0

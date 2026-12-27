@@ -1,0 +1,64 @@
+{{- $ctx := merge (dict "component" "postgres") . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector: {{- include "tickets.labels" $ctx | nindent 4 }}
+  ports: [{name: postgres, port: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: postgres
+  selector:
+    matchLabels: {{- include "tickets.labels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tickets.labels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70  # the postgres user in the Alpine image
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.nodeSelector.postgres }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ .Values.postgres.image }}
+          ports: [{name: postgres, containerPort: 5432}]
+          env:
+            - {name: POSTGRES_USER, value: tickets}
+            - {name: POSTGRES_DB, value: tickets}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.postgres.passwordSecret }}, key: password}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, tickets]}
+            periodSeconds: 2
+          livenessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, tickets]}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources: {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: {{ .Values.postgres.storage }}}}
