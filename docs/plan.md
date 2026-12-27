@@ -88,7 +88,7 @@ PR1 app -> PR2 cluster -> PR3 monitoring -+-> PR4 load and scaling -+-> PR8 dril
                                           +-> PR5 incident bot -----+
 ```
 
-PR ids are unchanged, but PR8 now lands before PR6. PR5 can run beside PR4. Each PR merges only when its checks pass. Performance results go in `docs/results.md` with the commit and machine used.
+PR ids are unchanged, but PR8 now lands before PR6. PR5 can run beside PR4. Each PR merges only when its checks pass. Performance results go in `docs/results.md` with the commit and machine used. All results report failed requests before retries separately from lost orders.
 
 **GitHub Actions limit.** A private repository on GitHub Free includes $12 of compute a month, about 2,000 minutes on the 2-core Linux runner. With no payment method, GitHub blocks runs when it is used up. Lint and unit tests run on each PR. The kind install runs only when the chart or image changes. Superseded runs are cancelled, and no large artifacts are uploaded.
 
