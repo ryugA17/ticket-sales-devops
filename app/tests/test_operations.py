@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from tickets.api import create_app
 from tickets.config import Settings
-from tickets.migrate import migrate
+from tickets.migrate import migrate, wait_for_database
 from tickets.orders import seat_mismatches
 
 
@@ -98,3 +98,15 @@ def test_unencodable_user_id_is_rejected(client):
         headers={"Idempotency-Key": "k1", "Content-Type": "application/json"},
     )
     assert response.status_code == 422
+
+
+def test_waiting_for_the_schema(database_url, db):
+    wait_for_database(database_url, 0, schema=True)
+    versions = db.execute("DELETE FROM schema_migrations RETURNING version").fetchall()
+    try:
+        wait_for_database(database_url, 0)
+        with pytest.raises(TimeoutError):
+            wait_for_database(database_url, 0, schema=True)
+    finally:
+        for version in versions:
+            db.execute("INSERT INTO schema_migrations (version) VALUES (%s)", version)

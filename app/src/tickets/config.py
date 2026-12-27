@@ -9,7 +9,7 @@ class Settings:
     payment_seconds: float = 0.05
     payment_fail_rate: float = 0.0
     claim_seconds: float = 30
-    worker_concurrency: int = 8
+    worker_concurrency: int = 16
 
     @classmethod
     def from_env(cls) -> Settings:
