@@ -79,10 +79,10 @@ if "--cluster" in sys.argv:
     try:
         for replicas in (1, 2):
             print(f"== kind, {replicas} API replica{'s' if replicas > 1 else ''}")
-            cluster.configure(f"api.replicas={replicas}")
+            cluster.configure("api.autoscaling.enabled=false", f"api.replicas={replicas}")
             measure(cluster, LIMITS_MS[replicas])
     finally:
-        cluster.configure("api.replicas=2")
+        cluster.configure("api.autoscaling.enabled=true", "api.replicas=2")
 else:
     with running("baseline", 18003, 15435) as stack:
         measure(stack, 500)

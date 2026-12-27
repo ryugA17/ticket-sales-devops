@@ -57,8 +57,8 @@ async def users(event: int) -> None:
 
 
 # Two releases that differ only in one harmless setting, so each rollback restarts every pod.
-cluster.configure("api.poolSize=9", "worker.poolSize=5")
-cluster.configure("api.poolSize=10", "worker.poolSize=4")
+cluster.configure("api.poolSize=4", "worker.poolSize=2")
+cluster.configure("api.poolSize=5", "worker.poolSize=3")
 event = cluster.new_event(1_000_000)
 load = threading.Thread(target=lambda: asyncio.run(users(event)))
 load.start()

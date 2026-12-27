@@ -9,8 +9,8 @@
 
 ## Mitigate
 
-1. No workers: `kubectl scale deploy/worker --replicas=2`.
-2. Too few: add replicas. One replica finishes about 276 orders per second. Each uses up to 4 database connections.
+1. No workers: `kubectl scale deploy/worker --replicas=3`.
+2. Too few: raise `worker.replicas` in the chart. Each replica uses up to 3 database connections. The test `test_connection_limit.py` fails if the total could pass the Postgres limit.
 
 ## Roll back
 

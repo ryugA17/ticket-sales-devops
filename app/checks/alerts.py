@@ -121,7 +121,7 @@ def group_three() -> tuple[int, list[Fault]]:
             "OrderBacklog",
             "stop every payment worker",
             scale("deploy/worker", 0),
-            scale("deploy/worker", 2),
+            scale("deploy/worker", 3),
         ),
         Fault(
             "PodCrashLooping",

@@ -10,7 +10,8 @@
 ## Mitigate
 
 1. Find a pid that is in `blocked_by` but never in `pid`. That session holds the lock. If it stays the same for several seconds, end only that one: `SELECT pg_terminate_backend(<pid>);`. The sessions in `pid` are waiting buyers, so leave them alone.
-2. If load is high and locks are not the cause, add API pods: `kubectl scale deploy/api --replicas=3`. Check the connection limit first.
+2. If load is high and locks are not the cause, look at `kubectl get hpa api`. Below the maximum, new pods take load within about a minute. At the maximum, raise `api.autoscaling.maxReplicas`. The test `test_connection_limit.py` fails if the total could pass the Postgres connection limit.
+3. If most sessions wait for one event, more API pods do not help. That event's row is the limit.
 
 ## Roll back
 
