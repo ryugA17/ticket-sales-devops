@@ -196,23 +196,25 @@ tests:
             exp_annotations:
               summary: "No data from worker, so its alerts cannot fire"
               runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
-  - name: a crashing pod
+  - name: a crashing pod, and one that restarted once
     interval: 15s
     input_series:
-      - series: 'kube_pod_container_status_waiting_reason{namespace="default",pod="worker-x",container="worker",reason="CrashLoopBackOff"}'
-        values: '_x7 1 1 _ _ 1 1 1 1 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="default",pod="worker-x",container="worker"}'
+        values: '0x7 1 1 2 2 2 3x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="default",pod="api-y",container="api"}'
+        values: '0x7 1x20'
     alert_rule_test:
-      - eval_time: 2m
+      - eval_time: 2m15s
         alertname: PodCrashLooping
         exp_alerts: []
-      - eval_time: 3m30s
+      - eval_time: 3m
         alertname: PodCrashLooping
         exp_alerts:
           - exp_labels: {severity: "sev3", pod: "worker-x"}
             exp_annotations:
               summary: "Pod worker-x keeps crashing"
               runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
-      - eval_time: 7m
+      - eval_time: 5m
         alertname: PodCrashLooping
         exp_alerts: []
   - name: a lost node

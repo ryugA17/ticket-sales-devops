@@ -145,8 +145,12 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "#0aac23",
+        "color": "#dc3c3d",
         "value": null
+       },
+       {
+        "color": "#0aac23",
+        "value": 0
        },
        {
         "color": "#dc3c3d",
@@ -208,8 +212,12 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "#0aac23",
+        "color": "#dc3c3d",
         "value": null
+       },
+       {
+        "color": "#0aac23",
+        "value": 0
        },
        {
         "color": "#dc3c3d",
@@ -271,8 +279,12 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "#0aac23",
+        "color": "#8f8f8f",
         "value": null
+       },
+       {
+        "color": "#0aac23",
+        "value": 0
        },
        {
         "color": "#fbb315",
@@ -285,7 +297,7 @@
       ]
      },
      "mappings": [],
-     "noValue": "NO DATA",
+     "noValue": "no traffic",
      "decimals": 2
     },
     "overrides": []
@@ -307,7 +319,7 @@
    "id": 5,
    "type": "stat",
    "title": "p95 for POST /orders",
-   "description": "",
+   "description": "Measured in the API over 2 minutes. Shows no traffic when nobody buys.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -339,8 +351,12 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "#0aac23",
+        "color": "#8f8f8f",
         "value": null
+       },
+       {
+        "color": "#0aac23",
+        "value": 0
        },
        {
         "color": "#fbb315",
@@ -353,7 +369,7 @@
       ]
      },
      "mappings": [],
-     "noValue": "NO DATA",
+     "noValue": "no traffic",
      "decimals": 0
     },
     "overrides": []
@@ -407,8 +423,12 @@
       "mode": "absolute",
       "steps": [
        {
-        "color": "#0aac23",
+        "color": "#dc3c3d",
         "value": null
+       },
+       {
+        "color": "#0aac23",
+        "value": 0
        },
        {
         "color": "#fbb315",
@@ -1269,7 +1289,7 @@
     "overrides": []
    },
    "options": {
-    "showValue": "auto",
+    "showValue": "never",
     "legend": {
      "showLegend": false
     },

@@ -59,10 +59,11 @@ groups:
           runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
           summary: "No data from {{ $labels.source }}, so its alerts cannot fire"
       - alert: PodCrashLooping
+        # Counts restarts. The CrashLoopBackOff state is brief, so scrapes often miss it.
+        # The second part clears the alert when the pod is gone.
         expr: >
-          max by (pod) (max_over_time(
-          kube_pod_container_status_waiting_reason{namespace="default", reason="CrashLoopBackOff"}[2m])) == 1
-        for: 1m
+          max by (pod) (changes(kube_pod_container_status_restarts_total{namespace="default"}[10m])
+          and kube_pod_container_status_restarts_total) >= 2
         labels: {severity: sev3}
         annotations:
           runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
