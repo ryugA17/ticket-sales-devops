@@ -1,6 +1,6 @@
 {{- $ctx := merge (dict "component" "migrate") . }}
 # A normal Job, not an install hook, because Postgres is created by this same release.
-# The revision in the name gives every release, rollbacks included, its own Job.
+# A Job cannot be changed, so each release gets a new name. A rollback creates the old Job again.
 apiVersion: batch/v1
 kind: Job
 metadata:
