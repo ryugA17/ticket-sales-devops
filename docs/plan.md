@@ -111,15 +111,15 @@ You are the only author of every commit. Commits and pull requests have no Claud
 
 ### PR1. App, image and CI
 Files: `app/`, `Makefile`, `.github/workflows/ci.yml`
-- [ ] Build `POST /orders`, `GET /orders/{id}`, `GET /events/{id}`, `/healthz`, `/readyz` and `/metrics`, plus the worker. The image runs as a non-root user.
-- [ ] Unit, against real Postgres, each ending with the seat check:
+- [x] Build `POST /orders`, `GET /orders/{id}`, `GET /events/{id}`, `/healthz`, `/readyz` and `/metrics`, plus the worker. The image runs as a non-root user.
+- [x] Unit, against real Postgres, each ending with the seat check:
   - a retry after sell-out returns the original order, and two simultaneous requests with one key create one order
   - a failed payment releases its seat once, even when the finish step runs twice
   - a worker killed during payment leaves an order that another worker finishes after the claim expires
   - two workers on one order give one payment result and one status change
 - [ ] CI also runs ruff and a Trivy image scan.
-- [ ] Live: with Docker Compose, 200 parallel buyers for 100 tickets give exactly 100 orders and 100 sold-out replies. Then kill the worker container during payment, and every order still finishes.
-- [ ] Perf: record the median p95 of 3 runs for `POST /orders` at 20 users as the first baseline. Fails above 500 ms.
+- [x] Live: with Docker Compose, 200 parallel buyers for 100 tickets give exactly 100 orders and 100 sold-out replies. Then kill the worker container during payment, and every order still finishes.
+- [x] Perf: record the median p95 of 3 runs for `POST /orders` at 20 users as the first baseline. Fails above 500 ms.
 
 ### PR2. Local Kubernetes
 Files: `deploy/chart/`, `Makefile`, CI

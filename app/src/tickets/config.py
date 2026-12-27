@@ -1,0 +1,25 @@
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    pool_size: int = 10
+    payment_seconds: float = 0.05
+    payment_fail_rate: float = 0.0
+    claim_seconds: float = 30
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        env = os.environ
+        settings = cls(
+            database_url=env["DATABASE_URL"],
+            pool_size=int(env.get("POOL_SIZE", cls.pool_size)),
+            payment_seconds=float(env.get("PAYMENT_SECONDS", cls.payment_seconds)),
+            payment_fail_rate=float(env.get("PAYMENT_FAIL_RATE", cls.payment_fail_rate)),
+            claim_seconds=float(env.get("CLAIM_SECONDS", cls.claim_seconds)),
+        )
+        if not 0 <= settings.payment_fail_rate <= 1:
+            raise ValueError("PAYMENT_FAIL_RATE must be between 0 and 1")
+        return settings

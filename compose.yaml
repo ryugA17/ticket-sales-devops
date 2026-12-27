@@ -1,0 +1,53 @@
+name: tickets
+
+x-app: &app
+  image: tickets:${IMAGE_TAG:-local}
+  build: ./app
+  environment: &app-env
+    DATABASE_URL: postgresql://tickets:local-only@postgres:5432/tickets
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: tickets
+    ports: ["127.0.0.1:${DB_PORT:-55432}:5432"]
+    volumes: ["pgdata:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tickets"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *app
+    command: ["api"]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      PAYMENT_SECONDS: ${PAYMENT_SECONDS:-0.05}
+      CLAIM_SECONDS: ${CLAIM_SECONDS:-30}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+volumes:
+  pgdata:
