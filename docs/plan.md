@@ -139,14 +139,19 @@ Files: `deploy/chart/`, `Makefile`, CI
 
 ### PR3. Monitoring and alerts
 Files: `deploy/chart/` rules and dashboards, `docs/runbooks/`
-- [ ] One dashboard with traffic, errors, latency, backlog age, database connections and pod count.
-- [ ] Alerts for error rate, latency, order backlog and crash looping pods. Each links to a runbook with symptoms, checks, mitigation and rollback.
-- [ ] A SEV1 alert and runbook for overselling or a seat count mismatch, fed by the seat check. An alert and runbook for a node that is not ready.
-- [ ] Prometheus, Alertmanager, Grafana and Loki run on the `infra` node.
-- [ ] Unit: `promtool test rules` proves that each alert fires and clears.
-- [ ] Live: scale the worker to zero. The backlog alert fires within 5 minutes and clears after the worker returns.
-- [ ] Live: change `reserved` by hand in a test database. The SEV1 alert fires, then clears after the repair.
-- [ ] Perf: the median p95 of 3 runs at 20 users is no worse than the PR2 median by more than 10% or 10 ms, whichever is larger.
+- [x] One dashboard with traffic, errors, latency, backlog age, database connections and pod count.
+- [x] Alerts for error rate, latency, order backlog and crash looping pods. Each links to a runbook with symptoms, checks, mitigation and rollback.
+- [x] A SEV1 alert and runbook for overselling or a seat count mismatch, fed by the seat check. An alert and runbook for a node that is not ready.
+- [x] Prometheus, Alertmanager, Grafana and Loki run on the `infra` node, with memory limits and 48 hours of retention.
+- [x] Unit: `promtool test rules` proves that each alert fires and clears.
+- [x] Live: scale the worker to zero. The backlog alert fires within 5 minutes and clears after the worker returns.
+- [x] Live: change `reserved` by hand in a test database. The SEV1 alert fires, then clears after the repair.
+- [x] Perf: the median p95 of 3 runs at 20 users is no worse than the PR2 median by more than 10% or 10 ms, whichever is larger.
+- [x] An alert when monitoring data is missing, above all the seat check. A failed check gives no number, never a zero.
+- [x] The seat check reads its numbers in one query. It stays at 0 during a full run at 20 users.
+- [x] No alert fires during a normal deploy and a rollback under load.
+- [x] Report the time from each fault to its alert, and total cluster memory before and after monitoring.
+- [x] The dashboard is a file in the chart. A screenshot is in `docs/images/dashboard.png`.
 
 ### PR4. Test users and scaling
 Files: `load/`, chart autoscaling

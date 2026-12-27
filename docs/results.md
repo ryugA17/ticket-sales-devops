@@ -62,3 +62,54 @@ A release whose worker crashes on startup makes Helm fail, and both healthy work
 - **Cause.** Kubernetes stopped sending new connections to a leaving pod about 5 seconds before the pod shut down, so the order of events was right. Connections that were already open stayed on the old pod. The pod closed them at shutdown, 5.06 seconds later, sometimes just as a user sent an order. None of the 6 failed requests had created an order.
 - **Fix.** For 8 seconds after the stop signal, a leaving pod still accepts requests and closes each connection with its next reply. Clients then open a connection to another pod.
 - **Limit.** A client that sends nothing during those 8 seconds and then sends at the exact moment of closing can still see one failure.
+
+## PR3 monitoring and alerts, 27 December 2026
+
+Same machine, users and wait time. Prometheus, Alertmanager, Grafana, Loki and Alloy run on the `infra` node.
+
+![Dashboard during a run with 20 users, a few minutes after the alert tests](images/dashboard.png)
+
+**Time from fault to alert.** Each fault was real and was repaired afterwards. One measurement per alert, checked every second. Every alert also reached Alertmanager. Run it with `make alerts`.
+
+| Alert | Level | Fault | Fired after | Cleared after the repair |
+| --- | --- | --- | --- | --- |
+| SeatCountMismatch | SEV1 | Add 1 to one seat count by hand | 20 s | 14 s |
+| ApiDown | SEV1 | Stop every API pod | 50 s | 29 s |
+| SeatCheckMissing | SEV2 | Stop the monitor | 83 s | 14 s |
+| SeatCheckMissing | SEV2 | Monitor runs, but its query fails | 70 s | 14 s |
+| MonitoringDataMissing | SEV2 | Stop kube-state-metrics | 83 s | 29 s |
+| HighErrorRate | SEV2 | Rename the orders table | 97 s | 120 s |
+| HighLatency | SEV2 | Hold the lock of a hot event | 94 s | 88 s |
+| OrderBacklog | SEV2 | Stop every payment worker | 110 s | 29 s |
+| PodCrashLooping | SEV3 | Start a pod that always crashes | 50 s | 14 s |
+| NodeNotReady | SEV3 | Stop an app node | 125 s | 28 s |
+
+MonitoringDataMissing also fired while every API pod and worker was stopped, as it should.
+
+**Quiet when healthy.** Run it with `make quiet`.
+
+- 60 seconds with 20 users: 12,165 orders sent, 0 failed requests, 0 lost orders.
+- A deploy and a rollback under load: 14,390 orders sent, 0 failed requests, 0 lost orders.
+- No alert fired or was pending in the whole 237 seconds.
+- During the 60 seconds, the one-query seat check ran 1,746 times with 0 false mismatches. The same numbers read in two queries gave 205 false mismatches in 1,746 checks.
+
+**Latency.** The limits are the PR2 medians plus 10 ms. Failed requests: 0. Lost orders: 0.
+
+| Setup | PR2 median p95 | PR3 median p95 | Three runs | Limit |
+| --- | --- | --- | --- | --- |
+| One API replica | 25.3 ms | 24.9 ms | 24.1, 25.8, 24.9 | 35.3 ms |
+| Two API replicas (normal) | 21.1 ms | 17.8 ms | 18.2, 17.8, 17.6 | 31.1 ms |
+
+PR3 is not faster. The two versions were not measured side by side, so the difference is not a claimed speedup.
+
+**Memory** of all four kind nodes together.
+
+| | Total |
+| --- | --- |
+| Before monitoring, idle | 1,891 MiB |
+| With monitoring, idle | 3,602 MiB |
+| With monitoring, just after two minutes of load | 4,094 MiB |
+
+The monitoring pods use 1,064 MiB of the last figure. Grafana is the largest with 474 MiB, two helper containers included. The machine still had 6.2 GB available for Locust in PR4. Every monitoring container except the small config reloaders has its memory limit set here. Metrics are kept for 2 days or 1 GB, and logs for 48 hours.
+
+**Known limits.** If Prometheus itself or the whole `infra` node stops, nothing reports it, because every alert depends on them. Alerts have no receiver until PR5.
