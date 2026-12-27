@@ -1,4 +1,4 @@
-from psycopg_pool import ConnectionPool
+from psycopg_pool import AsyncConnectionPool, ConnectionPool
 
 from tickets.config import Settings
 
@@ -21,5 +21,18 @@ def create_pool(settings: Settings) -> ConnectionPool:
         timeout=5,
         kwargs=_CONNECTION,
         check=ConnectionPool.check_connection,
+        open=False,
+    )
+
+
+def create_readiness_pool(settings: Settings) -> AsyncConnectionPool:
+    """One connection kept apart, so a busy order pool does not look like a lost database."""
+    return AsyncConnectionPool(
+        settings.database_url,
+        min_size=1,
+        max_size=1,
+        timeout=1,
+        kwargs=_CONNECTION,
+        check=AsyncConnectionPool.check_connection,
         open=False,
     )

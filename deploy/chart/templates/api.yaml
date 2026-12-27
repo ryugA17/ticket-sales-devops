@@ -15,6 +15,7 @@ spec:
       labels: {{- include "tickets.labels" $ctx | nindent 8 }}
     spec:
       {{- include "tickets.appPod" $ctx | nindent 6 }}
+      # 8 seconds to move clients to other pods, then up to 15 to finish requests.
       terminationGracePeriodSeconds: 30
       containers:
         - name: api
@@ -36,9 +37,6 @@ spec:
             httpGet: {path: /readyz, port: http}
             periodSeconds: 5
             timeoutSeconds: 3
-          lifecycle:
-            # Keep serving while the Service stops sending new traffic here.
-            preStop: {sleep: {seconds: 5}}
           securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.api.resources | nindent 12 }}
 ---

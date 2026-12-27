@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import json
 import random
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 import httpx
 from cluster import Cluster
 from waiting import wait_until
+from watching import watching
 
 cluster = Cluster()
 
@@ -67,38 +69,38 @@ class Traffic:
 def during_traffic(name: str):
     print(f"== {name}")
     event = cluster.new_event(1_000_000)
-    slowest = 0.0
-    stop = threading.Event()
-
-    def watch():
-        nonlocal slowest
-        while not stop.wait(0.5):
-            age = cluster.query(
-                "SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)"
-                " FROM orders WHERE status = 'pending'"
-            )[0][0]
-            slowest = max(slowest, float(age))
-
-    watcher = threading.Thread(target=watch)
-    watcher.start()
     started = time.monotonic()
-    try:
+    with watching(oldest_pending, every=0.5) as ages:
         with Traffic(event) as traffic:
             yield
             took = time.monotonic() - started - 2
-        wait_until(lambda: orders_by_state(event).keys() == {("confirmed", "1")}, 10)
-    finally:
-        stop.set()
-        watcher.join()
-        print(f"   orders by (status, attempts): {orders_by_state(event)}")
+        try:
+            wait_until(lambda: orders_by_state(event).keys() == {("confirmed", "1")}, 10)
+        except TimeoutError:
+            print(f"   orders by (status, attempts): {orders_by_state(event)}")
+            raise
     stored = sum(orders_by_state(event).values())
-    print(f"   change took {took:.0f} s, first try {dict(traffic.first_try)}")
-    print(f"   after one retry {dict(traffic.final)}, stored {stored}")
-    print(f"   oldest pending order seen: {slowest:.2f} s")
-    assert set(traffic.final) <= {200, 201}
-    assert stored == traffic.final.total()
-    assert slowest < 5
+    sent = traffic.first_try.total()
+    accepted = traffic.final[200] + traffic.final[201]
+    failed = {k: n for k, n in traffic.first_try.items() if k != 201}
+    print(f"   change took {took:.0f} s, orders sent {sent}")
+    print(f"   failed requests before any retry: {sum(failed.values())} {failed or ''}")
+    print(f"   lost orders after one retry: {sent - accepted}")
+    print(f"   accepted {accepted}, stored {stored}, all confirmed on the first claim")
+    print(f"   oldest pending order seen: {max(ages):.2f} s")
+    assert not failed
+    assert accepted == stored == sent
+    assert max(ages) < 5
     cluster.check_seats()
+
+
+def oldest_pending() -> float:
+    return float(
+        cluster.query(
+            "SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)"
+            " FROM orders WHERE status = 'pending'"
+        )[0][0]
+    )
 
 
 def orders_by_state(event: int) -> dict[tuple[str, ...], int]:
@@ -122,11 +124,9 @@ def load_image(tag: str) -> None:
 def next_release_image(tag: str) -> None:
     """The current image plus one backward compatible migration."""
     with tempfile.TemporaryDirectory() as folder:
-        Path(folder, "0002_check.sql").write_text(
-            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS note text"
-        )
+        Path(folder, "9001_check.sql").write_text("ALTER TABLE orders ADD COLUMN check_note text")
         Path(folder, "Dockerfile").write_text(
-            "FROM tickets:local\nCOPY --chmod=644 0002_check.sql"
+            "FROM tickets:local\nCOPY --chmod=644 9001_check.sql"
             " /app/.venv/lib/python3.14/site-packages/tickets/migrations/\n"
         )
         subprocess.run(["docker", "build", "-q", "-t", f"tickets:{tag}", folder], check=True,
@@ -152,16 +152,53 @@ before = schema_version()
 revision = cluster.helm("history", "tickets", "--max", "1", "-o", "json").split('"revision":')[1]
 revision = revision.split(",")[0].strip()
 next_release_image(f"next-{run_id}")
-with during_traffic("deploy with a migration, then helm rollback"):
-    cluster.configure(f"image.tag=next-{run_id}")
-    upgraded = schema_version()
-    cluster.helm("rollback", "tickets", revision, "--wait", "--wait-for-jobs", "--timeout", "3m")
+try:
+    with during_traffic("deploy with a migration, then helm rollback"):
+        cluster.configure(f"image.tag=next-{run_id}")
+        upgraded = schema_version()
+        cluster.helm(
+            "rollback", "tickets", revision, "--wait", "--wait-for-jobs", "--timeout", "3m"
+        )
+    after = schema_version()
+finally:
+    # A real rollback keeps the migration. This one is only a test, so take it out again.
+    cluster.query(
+        "ALTER TABLE orders DROP COLUMN IF EXISTS check_note;"
+        "DELETE FROM schema_migrations WHERE version = 9001"
+    )
 image = cluster.kubectl("get", "deploy/api", "-o", "jsonpath={..containers[0].image}")
 jobs = cluster.kubectl("get", "jobs", "-o", "jsonpath={.items[*].status.succeeded}")
-print(f"   schema before {before}, after deploy {upgraded}, after rollback {schema_version()}")
+print(f"   schema before {before}, after deploy {upgraded}, after rollback {after}")
 print(f"   running image after rollback: {image}, migration job succeeded: {jobs}")
-assert upgraded == 2
-assert schema_version() == 2
+assert before < 9001 == upgraded == after
 assert image == f"tickets:deploy-{run_id}"
 assert jobs == "1"
+
+
+def ready_workers() -> set[str]:
+    pods = json.loads(
+        cluster.kubectl("get", "pods", "-l", "app.kubernetes.io/component=worker", "-o", "json")
+    )["items"]
+    return {
+        pod["metadata"]["name"]
+        for pod in pods
+        if any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"]["conditions"])
+    }
+
+
+print("== deploy a worker that crashes on startup")
+wait_until(lambda: len(ready_workers()) == 2, 60)
+healthy = ready_workers()
+try:
+    cluster.configure("worker.concurrency=0", timeout="20s")
+    raise AssertionError("Helm reported success for a broken worker")
+except subprocess.CalledProcessError:
+    print("   Helm reported the failure")
+finally:
+    still = ready_workers()
+    cluster.helm("rollback", "tickets", "--wait", "--wait-for-jobs", "--timeout", "3m")
+print(
+    f"   healthy workers before {len(healthy)}, still running during the bad release {len(still)}"
+)
+assert still == healthy
 print("PASS")

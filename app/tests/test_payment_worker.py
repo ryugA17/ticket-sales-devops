@@ -54,7 +54,7 @@ def start_worker(database_url):
     started = []
 
     def _start(**env):
-        env = os.environ | {"DATABASE_URL": database_url} | env
+        env = os.environ | {"DATABASE_URL": database_url, "PORT": "0"} | env
         process = subprocess.Popen([sys.executable, "-m", "tickets.cli", "worker"], env=env)
         started.append(process)
         return process
@@ -255,3 +255,18 @@ def test_shutdown_finishes_current_payments_and_claims_no_more(db, ten_orders, s
 
     assert worker.wait(timeout=10) == 0
     assert order_counts(db) == {"confirmed 1": 4, "pending 0": 6}
+
+
+def test_claimed_orders_never_need_a_new_thread(database_url, db, ten_orders):
+    with (
+        create_pool(Settings(database_url=database_url, pool_size=2)) as pool,
+        Worker(pool, paid, LONG_CLAIM, 1) as worker,
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        patch.setattr(threading.Thread, "start", cannot_start_thread)
+        assert [worker.step() for _ in range(3)] == [True] * 3
+    assert order_counts(db) == {"confirmed 1": 3, "pending 0": 7}
+
+
+def cannot_start_thread(_thread):
+    raise RuntimeError("can't start new thread")

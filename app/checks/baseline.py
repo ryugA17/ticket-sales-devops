@@ -4,7 +4,6 @@ import asyncio
 import random
 import statistics
 import sys
-import threading
 import time
 import uuid
 from collections import Counter
@@ -12,6 +11,7 @@ from collections import Counter
 import httpx
 from cluster import Cluster
 from stack import running
+from watching import watching
 
 USERS, RUNS, WARMUP, SECONDS = 20, 3, 3, 15
 
@@ -36,36 +36,32 @@ async def run(url: str, event: int) -> tuple[list[float], Counter]:
     return times, codes
 
 
-def watch(stack, stop: threading.Event, samples: list[tuple[int, float, int]]) -> None:
-    while not stop.wait(1):
-        row = stack.query(
-            "SELECT count(*), coalesce(extract(epoch FROM now() - min(created_at)), 0),"
-            " (SELECT count(*) FROM pg_stat_activity WHERE client_addr IS NOT NULL)"
-            " FROM orders WHERE status = 'pending'"
-        )[0]
-        samples.append((int(row[0]), float(row[1]), int(row[2])))
+def pending_and_connections(stack) -> tuple[int, float, int]:
+    row = stack.query(
+        "SELECT count(*), coalesce(extract(epoch FROM now() - min(created_at)), 0),"
+        " (SELECT count(*) FROM pg_stat_activity WHERE client_addr IS NOT NULL)"
+        " FROM orders WHERE status = 'pending'"
+    )[0]
+    return int(row[0]), float(row[1]), int(row[2])
 
 
 def measure(stack, limit_ms: float) -> None:
     results = []
     for number in range(1, RUNS + 1):
         event = stack.new_event(1_000_000)
-        samples, stop = [], threading.Event()
-        watcher = threading.Thread(target=watch, args=(stack, stop, samples))
-        watcher.start()
-        cpu = time.process_time()
-        times, codes = asyncio.run(run(stack.url, event))
-        cpu = (time.process_time() - cpu) / (WARMUP + SECONDS)
-        stop.set()
-        watcher.join()
+        with watching(lambda: pending_and_connections(stack), every=1) as samples:
+            cpu = time.process_time()
+            times, codes = asyncio.run(run(stack.url, event))
+            cpu = (time.process_time() - cpu) / (WARMUP + SECONDS)
         stored = int(stack.query(f"SELECT count(*) FROM orders WHERE event_id = {event}")[0][0])
         cuts = statistics.quantiles(times, n=100)
         results.append(cuts[94])
         backlog, oldest, connections = (max(column) for column in zip(*samples, strict=True))
         print(
             f"run {number}: p50 {cuts[49]:.1f} ms, p95 {cuts[94]:.1f} ms, p99 {cuts[98]:.1f} ms,"
-            f" {len(times) / SECONDS:.0f} orders/s offered, replies {dict(codes)},"
-            f" stored {stored}\n"
+            f" {len(times) / SECONDS:.0f} orders/s offered,"
+            f" failed requests {codes.total() - codes[201]} of {codes.total()} (no retries),"
+            f" lost orders {codes[201] - stored}\n"
             f"       most pending {backlog}, oldest pending {oldest:.2f} s,"
             f" most database connections {connections}, load script CPU {cpu:.0%} of one core"
         )
@@ -78,11 +74,14 @@ def measure(stack, limit_ms: float) -> None:
 
 if "--cluster" in sys.argv:
     cluster = Cluster()
-    for replicas in (1, 2):
-        print(f"== kind, {replicas} API replica{'s' if replicas > 1 else ''}")
-        cluster.configure(f"api.replicas={replicas}")
-        # One replica is compared with PR1: 20.5 ms plus the larger of 25% and 15 ms.
-        measure(cluster, 35.5 if replicas == 1 else 500)
+    try:
+        for replicas in (1, 2):
+            print(f"== kind, {replicas} API replica{'s' if replicas > 1 else ''}")
+            cluster.configure(f"api.replicas={replicas}")
+            # One replica is compared with PR1: 20.5 ms plus the larger of 25% and 15 ms.
+            measure(cluster, 35.5 if replicas == 1 else 500)
+    finally:
+        cluster.configure("api.replicas=2")
 else:
     with running("baseline", 18003, 15435) as stack:
         measure(stack, 500)

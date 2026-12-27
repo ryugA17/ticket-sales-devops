@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 
 from tickets import orders
 from tickets.config import Settings
-from tickets.db import create_pool
-from tickets.migrate import schema_is_ready
+from tickets.db import create_pool, create_readiness_pool
+from tickets.migrate import SCHEMA_IS_READY
 
 REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
 LATENCY = Histogram(
@@ -56,11 +56,14 @@ def _view(order: orders.Order) -> OrderView:
 
 def create_app(settings: Settings) -> FastAPI:
     pool = create_pool(settings)
+    readiness_pool = create_readiness_pool(settings)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         pool.open()
+        await readiness_pool.open()
         yield
+        await readiness_pool.close(timeout=1)
         pool.close(timeout=1)
 
     app = FastAPI(title="Tickets", lifespan=lifespan)
@@ -135,10 +138,10 @@ def create_app(settings: Settings) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/readyz")
-    def readyz() -> dict[str, str]:
+    async def readyz() -> dict[str, str]:
         try:
-            with pool.connection(timeout=1) as conn:
-                ready = schema_is_ready(conn)
+            async with readiness_pool.connection() as conn:
+                ready = (await (await conn.execute(SCHEMA_IS_READY)).fetchone())[0]
         except psycopg.Error, PoolTimeout:
             ready = False
         if not ready:

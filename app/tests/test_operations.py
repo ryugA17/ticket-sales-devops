@@ -110,3 +110,33 @@ def test_waiting_for_the_schema(database_url, db):
     finally:
         for version in versions:
             db.execute("INSERT INTO schema_migrations (version) VALUES (%s)", version)
+
+
+def test_ready_while_every_order_connection_is_busy(connect, database_url, new_event):
+    event = new_event(capacity=5)
+    blocker = connect()
+    settings = Settings(database_url=database_url, pool_size=1)
+    with TestClient(create_app(settings)) as client, ThreadPoolExecutor(1) as pool:
+        with blocker.transaction():
+            blocker.execute("SELECT 1 FROM events WHERE id = %s FOR UPDATE", (event,))
+            order = pool.submit(
+                client.post,
+                "/orders",
+                json={"event_id": event, "user_id": "ana"},
+                headers={"Idempotency-Key": "k1"},
+            )
+            time.sleep(0.3)
+            assert client.get("/readyz").status_code == 200
+        assert order.result().status_code == 201
+
+
+def test_a_newer_schema_does_not_hide_a_missing_migration(database_url, db):
+    versions = db.execute("DELETE FROM schema_migrations RETURNING version").fetchall()
+    db.execute("INSERT INTO schema_migrations (version) VALUES (9999)")
+    try:
+        with pytest.raises(TimeoutError):
+            wait_for_database(database_url, 0, schema=True)
+    finally:
+        db.execute("DELETE FROM schema_migrations")
+        for version in versions:
+            db.execute("INSERT INTO schema_migrations (version) VALUES (%s)", version)
