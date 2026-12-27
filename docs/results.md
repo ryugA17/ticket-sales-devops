@@ -110,6 +110,6 @@ PR3 is not faster. The two versions were not measured side by side, so the diffe
 | With monitoring, idle | 3,602 MiB |
 | With monitoring, just after two minutes of load | 4,094 MiB |
 
-The monitoring pods use 1,064 MiB of the last figure. Grafana is the largest with 474 MiB, two helper containers included. The machine still had 6.2 GB available for Locust in PR4. Every monitoring container except the small config reloaders has its memory limit set here. Metrics are kept for 2 days or 1 GB, and logs for 48 hours.
+The monitoring pods use 1,064 MiB of the last figure. Grafana is the largest with 474 MiB, two helper containers included. The machine still had 6.2 GB available for Locust in PR4. Every monitoring container has a memory limit. Metrics are kept for 2 days or 1 GB, and logs for 48 hours.
 
 **Known limits.** If Prometheus itself or the whole `infra` node stops, nothing reports it, because every alert depends on them. Alerts have no receiver until PR5.

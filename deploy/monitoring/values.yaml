@@ -12,6 +12,10 @@ prometheusOperator:
   nodeSelector: &infra {tickets/role: infra}
   admissionWebhooks: {enabled: false}
   tls: {enabled: false}
+  prometheusConfigReloader:
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {memory: 48Mi}
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {memory: 128Mi}
