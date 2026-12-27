@@ -9,7 +9,7 @@ ORDERS, CONCURRENCY = 12, 8
 with running(
     "kill",
     18002,
-    55434,
+    15434,
     PAYMENT_SECONDS="1.5",
     CLAIM_SECONDS="4",
     WORKER_CONCURRENCY=str(CONCURRENCY),

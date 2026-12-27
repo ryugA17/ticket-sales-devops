@@ -10,7 +10,7 @@ from waiting import wait_until
 
 BUYERS, TICKETS = 200, 100
 
-with running("buyers", 18001, 55433) as stack:
+with running("buyers", 18001, 15433) as stack:
     event = stack.new_event(TICKETS)
     barrier = threading.Barrier(BUYERS)
 

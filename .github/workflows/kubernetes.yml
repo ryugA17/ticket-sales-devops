@@ -20,9 +20,11 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: make up
       - name: Validate the chart against the cluster's schemas
-        run: >
-          helm template tickets deploy/chart -f deploy/chart/values-local.yaml --set image.tag=ci |
-          kubectl apply --dry-run=server --validate=strict -f -
+        run: |
+          kubectl create namespace chart-check
+          helm template tickets deploy/chart -f deploy/chart/values-local.yaml \
+            --set image.tag=ci --set api.nodePort=30081 |
+            kubectl create -n chart-check --dry-run=server --validate=strict -f -
       - run: make live-cluster
       - if: failure()
         run: |

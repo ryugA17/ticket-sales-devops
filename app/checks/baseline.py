@@ -84,6 +84,6 @@ if "--cluster" in sys.argv:
         # One replica is compared with PR1: 20.5 ms plus the larger of 25% and 15 ms.
         measure(cluster, 35.5 if replicas == 1 else 500)
 else:
-    with running("baseline", 18003, 55435) as stack:
+    with running("baseline", 18003, 15435) as stack:
         measure(stack, 500)
 print("PASS")

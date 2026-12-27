@@ -13,7 +13,7 @@ from tickets.migrate import migrate
 from tickets.orders import seat_mismatches
 
 SERVER_URL = os.environ.get(
-    "TEST_SERVER_URL", "postgresql://tickets:local-only@127.0.0.1:55432/tickets"
+    "TEST_SERVER_URL", "postgresql://tickets:local-only@127.0.0.1:15432/tickets"
 )
 TEST_DB = "tickets_test"
 
