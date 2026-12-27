@@ -10,16 +10,8 @@ Result = Literal["paid", "declined", "cancelled"]
 Pay = Callable[[UUID], Result]
 
 
-def charge(conn: Connection, order_id: UUID, pay: Pay) -> Result:
-    return _record_once(conn, order_id, pay(order_id))
-
-
-def cancel(conn: Connection, order_id: UUID) -> Result:
-    """Block any later payment. Returns the earlier result if there is one."""
-    return _record_once(conn, order_id, "cancelled")
-
-
-def _record_once(conn: Connection, order_id: UUID, result: Result) -> Result:
+def record(conn: Connection, order_id: UUID, result: Result) -> Result:
+    """Store the result unless the order already has one. Returns the stored result."""
     conn.execute(
         "INSERT INTO payments (order_id, result) VALUES (%s, %s) ON CONFLICT DO NOTHING",
         (order_id, result),

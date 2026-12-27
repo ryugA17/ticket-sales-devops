@@ -1,0 +1,33 @@
+name: Kubernetes
+
+on:
+  pull_request:
+    paths: [app/**, deploy/**, compose.yaml, .github/workflows/kubernetes.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: make up
+      - name: Validate the chart against the cluster's schemas
+        run: |
+          kubectl create namespace chart-check
+          helm template tickets deploy/chart -f deploy/chart/values-local.yaml \
+            --set image.tag=ci --set api.nodePort=30081 |
+            kubectl create -n chart-check --dry-run=server --validate=strict -f -
+      - run: make live-cluster
+      - if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl get events --sort-by=.lastTimestamp | tail -30
+          kubectl logs -l app.kubernetes.io/name=tickets --all-containers --prefix --tail=50

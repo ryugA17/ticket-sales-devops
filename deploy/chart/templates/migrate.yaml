@@ -1,0 +1,29 @@
+{{- $ctx := merge (dict "component" "migrate") . }}
+# A normal Job, not an install hook, because Postgres is created by this same release.
+# A Job cannot be changed, so each release gets a new name. A rollback creates the old Job again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-{{ .Release.Revision }}
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  backoffLimit: 5
+  template:
+    metadata:
+      labels: {{- include "tickets.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext: {{- include "tickets.podSecurity" . | nindent 8 }}
+      {{- with .Values.nodeSelector.app }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "tickets.image" . }}
+          args: [migrate]
+          env: {{- include "tickets.databaseEnv" . | nindent 12 }}
+          securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "1", memory: 192Mi}

@@ -88,7 +88,7 @@ PR1 app -> PR2 cluster -> PR3 monitoring -+-> PR4 load and scaling -+-> PR8 dril
                                           +-> PR5 incident bot -----+
 ```
 
-PR ids are unchanged, but PR8 now lands before PR6. PR5 can run beside PR4. Each PR merges only when its checks pass. Performance results go in `docs/results.md` with the commit and machine used.
+PR ids are unchanged, but PR8 now lands before PR6. PR5 can run beside PR4. Each PR merges only when its checks pass. Performance results go in `docs/results.md` with the commit and machine used. All results report failed requests before retries separately from lost orders.
 
 **GitHub Actions limit.** A private repository on GitHub Free includes $12 of compute a month, about 2,000 minutes on the 2-core Linux runner. With no payment method, GitHub blocks runs when it is used up. Lint and unit tests run on each PR. The kind install runs only when the chart or image changes. Superseded runs are cancelled, and no large artifacts are uploaded.
 
@@ -123,16 +123,19 @@ Files: `app/`, `Makefile`, `.github/workflows/ci.yml`
 
 ### PR2. Local Kubernetes
 Files: `deploy/chart/`, `Makefile`, CI
-- [ ] Chart with API and worker deployments, a migration job, probes, resource requests and limits, a disruption budget and in-cluster Postgres. Postgres is pinned to one worker, because its local volume cannot move.
-- [ ] The migration is a normal Job named by release revision, not a pre-install hook, because Postgres is in the same chart. It waits for Postgres. App pods wait for the schema version they need.
-- [ ] Migrations stay backward compatible: add first, remove in a later release. `helm rollback` does not undo them, so an older image accepts a newer schema, and its migration job succeeds without changes.
-- [ ] API replicas prefer different nodes. Not-ready and unreachable tolerations are 30 seconds.
-- [ ] One kind worker is labelled `infra` for Postgres, metrics-server and later monitoring and the bot. The other two run the app.
-- [ ] `make up` installs a pinned metrics-server on kind.
-- [ ] Unit: `helm lint` and schema validation in CI, plus an install on kind.
-- [ ] Live: `make up` works from a clean machine and an order reaches `confirmed`. Deleting an API pod during traffic causes no failed orders.
-- [ ] Live: roll back one release after a migration. The older version still takes orders.
-- [ ] Perf: the median p95 of 3 runs at 20 users is no worse than the PR1 median by more than 25% or 15 ms, whichever is larger.
+- [x] Chart with API and worker deployments, a migration job, probes, resource requests and limits, a disruption budget and in-cluster Postgres. Postgres is pinned to one worker, because its local volume cannot move.
+- [x] The migration is a normal Job named by release revision, not a pre-install hook, because Postgres is in the same chart. It waits for Postgres. App pods wait for the schema version they need.
+- [x] Migrations stay backward compatible: add first, remove in a later release. `helm rollback` does not undo them, so an older image accepts a newer schema, and its migration job succeeds without changes.
+- [x] API replicas prefer different nodes. Not-ready and unreachable tolerations are 30 seconds.
+- [x] One kind worker is labelled `infra` for Postgres, metrics-server and later monitoring and the bot. The other two run the app.
+- [x] `make up` installs a pinned metrics-server on kind.
+- [x] Unit: `helm lint` and schema validation in CI, plus an install on kind.
+- [x] Live: `make up` works from a clean machine and an order reaches `confirmed`. Deleting an API pod during traffic causes no failed orders.
+- [x] Live: roll back one release after a migration. The older version still takes orders.
+- [x] A worker takes several payments at once, up to a configurable limit. It keeps one claim per order and holds no transaction or connection open during payment. All worker tests run at 1 and 8 payments at once.
+- [x] Measure orders finished per second for one worker. Set concurrency and replicas so orders finish faster than they arrive at 20 users, with headroom, and count the database connections.
+- [x] On shutdown, a worker stops claiming and finishes its current payments, so a deploy leaves no order waiting for a claim to expire.
+- [x] Perf: with one API replica, the median p95 of 3 runs at 20 users is no worse than the PR1 median by more than 25% or 15 ms, whichever is larger. The normal replica count is reported separately.
 
 ### PR3. Monitoring and alerts
 Files: `deploy/chart/` rules and dashboards, `docs/runbooks/`
@@ -151,7 +154,7 @@ Files: `load/`, chart autoscaling
 - [ ] Users wait a random 1 to 3 seconds between actions. Reports give orders per second as well as users.
 - [ ] Capacity steps start with far more tickets than the run can sell, and fail if any event sells out. Sell-out is a separate test. Latency for 201 and 409 is reported separately.
 - [ ] Compare one hot event with 100 events at the same load. If the event row is the limit, show it with Postgres lock waits, fix it and rerun. The likely fix is splitting the seat count over several rows.
-- [ ] Measure with fixed replicas first. Then add a Horizontal Pod Autoscaler for the API and set the database pool sizes. The total must stay below the Postgres connection limit and counts API and worker pods at maximum, extra rollout pods, the migration job, monitoring, and connections reserved for admins.
+- [ ] Measure with fixed replicas first. Then add a Horizontal Pod Autoscaler for the API. Scale workers on order backlog, or use a fixed, measured count. Never scale them on CPU, because they mostly wait for payments. Set the database pool sizes. The total must stay below the Postgres connection limit and counts API and worker pods at maximum, extra rollout pods, the migration job, monitoring, and connections reserved for admins.
 - [ ] Unit: a test checks that connection limit rule against the values files.
 - [ ] Live: API pods increase under load and return to the minimum afterward. Oversold tickets stay at 0.
 - [ ] Perf: report the highest passing step before and after autoscaling, and name what limited each run. Fails if autoscaling lowers the passing step.

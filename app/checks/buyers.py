@@ -10,7 +10,7 @@ from waiting import wait_until
 
 BUYERS, TICKETS = 200, 100
 
-with running("buyers", 18001, 55433) as stack:
+with running("buyers", 18001, 15433) as stack:
     event = stack.new_event(TICKETS)
     barrier = threading.Barrier(BUYERS)
 
@@ -26,7 +26,8 @@ with running("buyers", 18001, 55433) as stack:
 
     with ThreadPoolExecutor(BUYERS) as pool:
         codes = Counter(pool.map(buy, range(BUYERS)))
-    print(f"replies: {codes[201]} orders (201), {codes[409]} sold out (409), all: {dict(codes)}")
+    failed = codes.total() - codes[201] - codes[409]
+    print(f"replies: {codes[201]} orders, {codes[409]} sold out, {failed} failed (no retries)")
 
     wait_until(
         lambda: stack.query("SELECT count(*) FROM orders WHERE status = 'pending'") == [(0,)], 40

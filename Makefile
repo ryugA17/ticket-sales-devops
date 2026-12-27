@@ -1,11 +1,12 @@
-.PHONY: up down image lint test live baseline scan
+.PHONY: up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
-up: image        ## Start the app on http://127.0.0.1:8000
-	docker compose up -d --wait api worker
+up:              ## Create the local cluster and install the app on http://127.0.0.1:8080
+	./deploy/up.sh
 
-down:            ## Stop the app and keep its data
+down:            ## Delete the local cluster with its data, and stop the test database
+	kind delete cluster --name tickets
 	docker compose down
 
 image:
@@ -13,6 +14,7 @@ image:
 
 lint:
 	cd app && uv run ruff check . && uv run ruff format --check .
+	helm lint --quiet deploy/chart -f deploy/chart/values-local.yaml --set image.tag=lint
 
 test:            ## Order rule tests against real Postgres
 	docker compose up -d --wait postgres
@@ -24,6 +26,18 @@ live: image      ## 200 buyers for 100 tickets, and a worker killed during payme
 
 baseline: image  ## p95 of POST /orders with 20 users, 3 runs
 	cd app && uv run python -u checks/baseline.py
+
+live-cluster:    ## Delete a pod, deploy and roll back while users buy tickets. Needs make up
+	cd app && uv run python -u checks/cluster_changes.py
+
+rollbacks:       ## 5 rollbacks under load with client retries off. Needs make up
+	cd app && uv run python -u checks/rollbacks.py
+
+baseline-cluster: ## p95 on the cluster with 1 and then 2 API replicas. Needs make up
+	cd app && uv run python -u checks/baseline.py --cluster
+
+worker-rate:     ## Orders one worker finishes per second. Needs make up, deletes its orders
+	cd app && uv run python -u checks/worker_rate.py
 
 scan: image      ## Fails on fixable high or critical vulnerabilities
 	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache \

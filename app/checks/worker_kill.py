@@ -1,12 +1,19 @@
-"""Kill the worker container while it is taking a payment. Every order must still finish."""
+"""Kill the worker container while it takes several payments. Every order must still finish."""
 
 import httpx
 from stack import running
 from waiting import wait_until
 
-ORDERS = 5
+ORDERS, CONCURRENCY = 12, 8
 
-with running("kill", 18002, 55434, PAYMENT_SECONDS="1.5", CLAIM_SECONDS="4") as stack:
+with running(
+    "kill",
+    18002,
+    15434,
+    PAYMENT_SECONDS="1.5",
+    CLAIM_SECONDS="4",
+    WORKER_CONCURRENCY=str(CONCURRENCY),
+) as stack:
     event = stack.new_event(ORDERS)
     for n in range(ORDERS):
         httpx.post(
@@ -19,11 +26,10 @@ with running("kill", 18002, 55434, PAYMENT_SECONDS="1.5", CLAIM_SECONDS="4") as 
         "SELECT o.id FROM orders o LEFT JOIN payments p ON p.order_id = o.id"
         " WHERE o.status = 'pending' AND o.attempts = 1 AND p.order_id IS NULL"
     )
-    wait_until(lambda: stack.query(in_payment), 10)
+    wait_until(lambda: len(stack.query(in_payment)) == CONCURRENCY, 10)
     stack.compose("kill", "--signal", "KILL", "worker")
-    victims = stack.query(in_payment)
-    print(f"worker killed during payment of {len(victims)} order: {victims[0][0]}")
-    victim = victims[0][0]
+    victims = {row[0] for row in stack.query(in_payment)}
+    print(f"worker killed during {len(victims)} payments")
 
     stack.compose("up", "-d", "worker")
     print("worker started again")
@@ -31,15 +37,16 @@ with running("kill", 18002, 55434, PAYMENT_SECONDS="1.5", CLAIM_SECONDS="4") as 
         lambda: stack.query("SELECT count(*) FROM orders WHERE status = 'pending'") == [(0,)], 40
     )
 
-    orders = stack.query("SELECT id, status, attempts FROM orders ORDER BY created_at")
+    orders = stack.query("SELECT id, status, attempts FROM orders")
     paid = stack.query("SELECT count(*) FROM payments WHERE result = 'paid'")[0][0]
-    for order_id, status, attempts in orders:
-        note = "  <- killed during this payment" if order_id == victim else ""
-        print(f"{order_id} {status} attempts={attempts}{note}")
+    interrupted = {(status, attempts) for i, status, attempts in orders if i in victims}
+    others = {(status, attempts) for i, status, attempts in orders if i not in victims}
+    print(f"{len(victims)} interrupted orders ended as (status, attempts): {interrupted}")
+    print(f"{ORDERS - len(victims)} other orders ended as (status, attempts): {others}")
     print(f"payments recorded: {paid} for {ORDERS} orders")
     stack.check_seats()
 
-    assert [(s, a) for i, s, a in orders if i == victim] == [("confirmed", 2)]
-    assert all((s, a) == ("confirmed", 1) for i, s, a in orders if i != victim)
+    assert interrupted == {("confirmed", 2)}
+    assert others == {("confirmed", 1)}
     assert paid == ORDERS
 print("PASS")

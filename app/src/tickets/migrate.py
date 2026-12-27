@@ -1,8 +1,12 @@
+import logging
+import time
 from importlib import resources
 
 import psycopg
 
 LOCK_ID = 727_001
+
+log = logging.getLogger("tickets.migrate")
 
 
 def _migrations() -> dict[int, str]:
@@ -29,8 +33,23 @@ def migrate(database_url: str) -> list[int]:
     return missing
 
 
-def schema_is_ready(conn: psycopg.Connection) -> bool:
-    row = conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version >= %s)", (REQUIRED_VERSION,)
-    ).fetchone()
-    return row[0]
+SCHEMA_IS_READY = (
+    f"SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = {REQUIRED_VERSION})"  # noqa: S608
+)
+
+
+def wait_for_database(database_url: str, seconds: float, *, schema: bool = False) -> None:
+    """Wait until Postgres answers and, if asked, has the schema this code needs."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            with psycopg.connect(database_url, connect_timeout=3) as conn:
+                if not schema or conn.execute(SCHEMA_IS_READY).fetchone()[0]:
+                    return
+                problem = f"schema version {REQUIRED_VERSION} is not applied yet"
+        except (psycopg.OperationalError, psycopg.errors.UndefinedTable) as error:
+            problem = str(error)
+        if time.monotonic() > deadline:
+            raise TimeoutError(problem)
+        log.info("waiting for the database: %s", problem)
+        time.sleep(1)

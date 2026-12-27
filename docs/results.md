@@ -1,15 +1,64 @@
 # Results
 
+**Failed requests** are counted before any retry. **Lost orders** are orders that a buyer could not place even after one retry, or that were accepted and then not stored.
+
 ## PR1 baseline, 27 December 2026
 
 **Median p95 for `POST /orders` with 20 users is 20.5 ms.** The three runs gave 20.5, 21.5 and 20.0 ms. The limit is 500 ms. This replaces 24.3 ms, measured before the code review fixes. The two versions were not measured side by side, so this is not a claimed speedup.
 
 - Run it with `make baseline`. Each run lasts 15 seconds after a 3 second warm-up and has about 2,690 samples.
 - **User wait time:** each user waits a random 50 to 150 ms, 100 ms on average, after each reply before ordering again. All users buy from one event with a million tickets.
-- **Offered load:** about 179 orders per second. That is what 20 users with this wait time send. It is not the maximum capacity, which PR1 did not measure. Every reply was 201, and the database held one order for each reply.
+- **Offered load:** about 179 orders per second. That is what 20 users with this wait time send. It is not the maximum capacity, which PR1 did not measure. Failed requests: 0. Lost orders: 0. These runs never retry.
 - Machine: 24 cores, 15 GB of RAM, Docker 29.10.2, Compose stack with one API process, one worker and Postgres 18.
 - Code: the commit that adds this file.
 
 **What the profile shows.** In a separate run before the review fixes, the API process used 56 to 66% of one core, Postgres about 24% and the load script about 45%. None of them was at its limit, so this does not show which one would limit a higher load. PR4 raises the load until a target is missed and finds the limit then.
 
 **Known gap.** One worker finishes about 18 orders per second, because each fake payment takes 50 ms and it handles one order at a time. At 178 orders per second a backlog grows, and orders miss the 30 second target. No seat count was wrong. PR2 lets a worker take several payments at once. PR4 covers scaling.
+
+## PR2 on local Kubernetes, 27 December 2026
+
+Same machine, users and wait time as PR1. The cluster is kind with one control plane and three workers, running on the same machine as the load script. Measured after the code review fixes.
+
+**Latency.** The limit for one replica is 35.5 ms, which is the PR1 median plus 15 ms. Failed requests: 0. Lost orders: 0.
+
+| Setup | Median p95 | Three runs | Offered load |
+| --- | --- | --- | --- |
+| PR1 on Compose | 20.5 ms | 20.5, 21.5, 20.0 | 179/s |
+| PR2 on kind, one API replica | 25.3 ms | 25.3, 27.9, 25.3 | 177/s |
+| PR2 on kind, two API replicas (normal) | 21.1 ms | 19.0, 21.7, 21.1 | 180/s |
+
+Before the review fixes, kind gave 23.0 ms with one replica and 16.4 ms with two. The versions were not measured side by side, so the cause of the difference is not known.
+
+**Worker speed.** One replica with a 50 ms payment, a full backlog and no API traffic. One 10 second sample per setting. Run it with `make worker-rate`.
+
+| Payments at once | Orders finished per second |
+| --- | --- |
+| 1 | 18 |
+| 8 | 138 |
+| 16 | 276 |
+
+The payment time sets the rate: 16 slots at 50 ms cannot pass 320 per second. The chart uses 2 replicas with 16 slots, about 550 per second if both scale alike, which was not measured. One replica alone still finishes more than the 179 per second that arrive. In the latency runs, at most 50 orders were pending and none for more than 0.25 seconds.
+
+**Database connections.** The most seen was 28. The worst case during a deploy is 48: 3 API pods with 10 and one more for the readiness check, 3 worker pods with 4, and 3 for migration and waiting pods. Postgres allows 100 and keeps 3 of them for administrators.
+
+**Changes under load.** 20 users kept buying during each change. Run it with `make live-cluster`.
+
+| Change | Orders sent | Failed requests | Lost orders | Oldest pending order |
+| --- | --- | --- | --- | --- |
+| Delete one API pod | 2,310 | 0 | 0 | 0.24 s |
+| Deploy API and workers | 1,769 | 0 | 0 | 0.23 s |
+| Deploy with a migration, then `helm rollback` | 4,016 | 0 | 0 | 0.26 s |
+
+A release whose worker crashes on startup makes Helm fail, and both healthy workers keep running.
+
+**Connections dropped during rollback.** Five rollbacks under load with client retries off. 20 users reused their connection and 10 opened a new one for each order. Run it with `make rollbacks`.
+
+| Version | Requests | Failed requests | On reused connections | On new connections |
+| --- | --- | --- | --- | --- |
+| Before the fix | 18,517 | 6 | 6 | 0 |
+| After the fix | 18,212 | 0 | 0 | 0 |
+
+- **Cause.** Kubernetes stopped sending new connections to a leaving pod about 5 seconds before the pod shut down, so the order of events was right. Connections that were already open stayed on the old pod. The pod closed them at shutdown, 5.06 seconds later, sometimes just as a user sent an order. None of the 6 failed requests had created an order.
+- **Fix.** For 8 seconds after the stop signal, a leaving pod still accepts requests and closes each connection with its next reply. Clients then open a connection to another pod.
+- **Limit.** A client that sends nothing during those 8 seconds and then sends at the exact moment of closing can still see one failure.
