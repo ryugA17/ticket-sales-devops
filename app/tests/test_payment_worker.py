@@ -37,9 +37,7 @@ def state(db, order_id):
         " JOIN events e ON e.id = o.event_id WHERE o.id = %s",
         (order_id,),
     ).fetchone()
-    results = db.execute(
-        "SELECT result FROM payments WHERE order_id = %s", (order_id,)
-    ).fetchall()
+    results = db.execute("SELECT result FROM payments WHERE order_id = %s", (order_id,)).fetchall()
     return status, attempts, reserved, [r[0] for r in results]
 
 

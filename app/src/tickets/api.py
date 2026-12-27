@@ -1,0 +1,147 @@
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
+from uuid import UUID
+
+import psycopg
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool, PoolTimeout
+from pydantic import BaseModel, Field
+
+from tickets import orders
+from tickets.config import Settings
+from tickets.migrate import schema_is_ready
+
+REQUESTS = Counter("http_requests_total", "HTTP requests", ["method", "route", "status"])
+LATENCY = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request time",
+    ["method", "route", "status"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5),
+)
+
+
+class NewOrder(BaseModel):
+    event_id: int = Field(gt=0, lt=2**63)
+    user_id: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00]+$")
+
+
+class OrderView(BaseModel):
+    id: UUID
+    event_id: int
+    user_id: str
+    status: orders.Status
+
+
+class EventView(BaseModel):
+    id: int
+    name: str
+    capacity: int
+    reserved: int
+
+
+def _view(order: orders.Order) -> OrderView:
+    return OrderView(
+        id=order.id, event_id=order.event_id, user_id=order.user_id, status=order.status
+    )
+
+
+def create_app(settings: Settings) -> FastAPI:
+    pool = ConnectionPool(
+        settings.database_url,
+        min_size=min(2, settings.pool_size),
+        max_size=settings.pool_size,
+        timeout=5,
+        kwargs={"autocommit": True, "connect_timeout": 3},
+        open=False,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        pool.open()
+        yield
+        pool.close(timeout=1)
+
+    app = FastAPI(title="Tickets", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def measure(request: Request, call_next):
+        started = time.perf_counter()
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            labels = (request.method, route, str(status))
+            REQUESTS.labels(*labels).inc()
+            LATENCY.labels(*labels).observe(time.perf_counter() - started)
+
+    @app.exception_handler(PoolTimeout)
+    @app.exception_handler(psycopg.OperationalError)
+    def database_unavailable(_request: Request, _error: Exception) -> Response:
+        return Response(status_code=503, headers={"Retry-After": "1"})
+
+    @app.post("/orders", status_code=201)
+    def create_order(
+        new: NewOrder,
+        response: Response,
+        idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
+    ) -> OrderView:
+        try:
+            with pool.connection() as conn:
+                order, created = orders.create_order(
+                    conn, new.event_id, new.user_id, idempotency_key
+                )
+        except orders.SoldOut:
+            raise HTTPException(409, "sold out") from None
+        except orders.EventNotFound:
+            raise HTTPException(404, "event not found") from None
+        except orders.KeyReused:
+            raise HTTPException(422, "idempotency key was used for another order") from None
+        if not created:
+            response.status_code = 200
+        return _view(order)
+
+    @app.get("/orders/{order_id}")
+    def get_order(order_id: UUID) -> OrderView:
+        with pool.connection() as conn:
+            order = orders.get_order(conn, order_id)
+        if order is None:
+            raise HTTPException(404, "order not found")
+        return _view(order)
+
+    @app.get("/events/{event_id}")
+    def get_event(event_id: int) -> EventView:
+        with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            event = cur.execute(
+                "SELECT id, name, capacity, reserved FROM events WHERE id = %s", (event_id,)
+            ).fetchone()
+        if event is None:
+            raise HTTPException(404, "event not found")
+        return EventView(**event)
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    def readyz() -> dict[str, str]:
+        try:
+            with pool.connection(timeout=1) as conn:
+                ready = schema_is_ready(conn)
+        except psycopg.Error, PoolTimeout:
+            ready = False
+        if not ready:
+            raise HTTPException(503, "database not ready")
+        return {"status": "ready"}
+
+    @app.get("/metrics")
+    def metrics() -> Response:
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    return app
