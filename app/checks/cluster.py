@@ -45,3 +45,10 @@ class Cluster:
         print(
             self.kubectl("exec", "deploy/api", "-c", "api", "--", "tickets", "check-seats"), end=""
         )
+
+
+def load_image(tag: str) -> None:
+    subprocess.run(
+        ["kind", "load", "docker-image", f"tickets:{tag}", "--name", "tickets"],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )  # fmt: skip

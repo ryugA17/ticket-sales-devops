@@ -1,0 +1,76 @@
+groups:
+  - name: tickets
+    rules:
+      - alert: SeatCountMismatch
+        expr: max(tickets_seat_check_mismatched_events) > 0
+        labels: {severity: sev1}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCountMismatch.md
+          summary: "{{ $value }} event(s) have a wrong seat count or are oversold"
+      - alert: ApiDown
+        expr: sum(kube_deployment_status_replicas_available{namespace="default", deployment="api"}) == 0
+        for: 30s
+        labels: {severity: sev1}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/ApiDown.md
+          summary: No API pod can take orders
+      - alert: SeatCheckMissing
+        expr: absent(tickets_seat_check_mismatched_events)
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCheckMissing.md
+          summary: The seat check gives no result, so overselling would not be noticed
+      - alert: HighErrorRate
+        expr: >
+          sum(rate(http_requests_total{job="api", route=~"/(orders|events).*", status=~"5.."}[2m]))
+          / sum(rate(http_requests_total{job="api", route=~"/(orders|events).*"}[2m])) > 0.02
+          and sum(increase(http_requests_total{job="api", route=~"/(orders|events).*", status=~"5.."}[2m])) > 5
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/HighErrorRate.md
+          summary: "{{ $value | humanizePercentage }} of requests fail with a server error"
+      - alert: HighLatency
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(
+          http_request_duration_seconds_bucket{job="api", method="POST", route="/orders", status!~"5.."}[2m]))) > 0.5
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/HighLatency.md
+          summary: "p95 for POST /orders is {{ $value | humanizeDuration }}, the target is 500 ms"
+      - alert: OrderBacklog
+        expr: max(tickets_oldest_pending_order_seconds) > 30
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/OrderBacklog.md
+          summary: "The oldest pending order has waited {{ $value | humanizeDuration }}, the target is 30 s"
+      - alert: MonitoringDataMissing
+        expr: >
+          label_replace(absent(http_requests_total{job="api"}), "source", "api", "", "")
+          or label_replace(absent(up{job="worker"} == 1), "source", "worker", "", "")
+          or label_replace(absent(kube_node_status_condition), "source", "kube-state-metrics", "", "")
+          or label_replace(absent(container_memory_working_set_bytes), "source", "kubelet", "", "")
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
+          summary: "No data from {{ $labels.source }}, so its alerts cannot fire"
+      - alert: PodCrashLooping
+        expr: >
+          max by (pod) (max_over_time(
+          kube_pod_container_status_waiting_reason{namespace="default", reason="CrashLoopBackOff"}[2m])) == 1
+        for: 1m
+        labels: {severity: sev3}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+          summary: "Pod {{ $labels.pod }} keeps crashing"
+      - alert: NodeNotReady
+        expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+        for: 1m
+        labels: {severity: sev3}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/NodeNotReady.md
+          summary: "Node {{ $labels.node }} is not ready"

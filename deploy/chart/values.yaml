@@ -30,6 +30,9 @@ postgres:
     requests: {cpu: 500m, memory: 512Mi}
     limits: {cpu: "4", memory: 1Gi}
 
+# Needs the Prometheus Operator in the cluster.
+monitoring: {enabled: false}
+
 nodeSelector:
   app: {}
   postgres: {}

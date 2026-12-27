@@ -14,6 +14,8 @@ from stack import running
 from watching import watching
 
 USERS, RUNS, WARMUP, SECONDS = 20, 3, 3, 15
+# PR2 medians of 25.3 and 21.1 ms, plus the larger of 10% and 10 ms.
+LIMITS_MS = {1: 35.3, 2: 31.1}
 
 
 async def user(url: str, event: int, start: float, times: list[float], codes: Counter) -> None:
@@ -78,8 +80,7 @@ if "--cluster" in sys.argv:
         for replicas in (1, 2):
             print(f"== kind, {replicas} API replica{'s' if replicas > 1 else ''}")
             cluster.configure(f"api.replicas={replicas}")
-            # One replica is compared with PR1: 20.5 ms plus the larger of 25% and 15 ms.
-            measure(cluster, 35.5 if replicas == 1 else 500)
+            measure(cluster, LIMITS_MS[replicas])
     finally:
         cluster.configure("api.replicas=2")
 else:

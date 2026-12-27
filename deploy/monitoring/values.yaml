@@ -1,0 +1,73 @@
+# kube-prometheus-stack, cut down for a 15 GB laptop. Only this project's own alerts are installed.
+defaultRules: {create: false}
+nodeExporter: {enabled: false}
+kubeApiServer: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeProxy: {enabled: false}
+coreDns: {enabled: false}
+
+prometheusOperator:
+  nodeSelector: &infra {tickets/role: infra}
+  admissionWebhooks: {enabled: false}
+  tls: {enabled: false}
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 128Mi}
+
+prometheus:
+  prometheusSpec:
+    nodeSelector: *infra
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 2d
+    retentionSize: 1GB
+    # Use every rule and monitor in the cluster, not only those from this Helm release.
+    ruleSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests: {cpu: 100m, memory: 384Mi}
+      limits: {memory: 768Mi}
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 2Gi}}
+
+alertmanager:
+  alertmanagerSpec:
+    nodeSelector: *infra
+    retention: 48h
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 96Mi}
+
+kube-state-metrics:
+  nodeSelector: *infra
+  # Only what the alerts and the dashboard use.
+  collectors: [deployments, nodes, pods]
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 96Mi}
+
+grafana:
+  nodeSelector: *infra
+  defaultDashboardsEnabled: false
+  admin: {existingSecret: grafana-admin}
+  resources:
+    requests: {cpu: 50m, memory: 160Mi}
+    limits: {memory: 512Mi}
+  sidecar:
+    dashboards: {searchNamespace: default}
+    datasources: {searchNamespace: monitoring}
+    resources:
+      requests: {cpu: 10m, memory: 64Mi}
+      limits: {memory: 128Mi}
+  additionalDataSources:
+    - {name: Loki, uid: loki, type: loki, access: proxy, url: "http://loki:3100"}
+  grafana.ini:
+    # Reachable only through a port-forward from this machine.
+    auth.anonymous: {enabled: true, org_role: Viewer}
+    analytics: {reporting_enabled: false, check_for_updates: false, check_for_plugin_updates: false}

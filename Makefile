@@ -1,4 +1,4 @@
-.PHONY: up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
+.PHONY: alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
@@ -12,9 +12,17 @@ down:            ## Delete the local cluster with its data, and stop the test da
 image:
 	docker compose build api
 
+PROMTOOL := docker run --rm -v $(CURDIR)/deploy/chart:/chart:ro -w /chart/tests --entrypoint promtool prom/prometheus:v3.17.0
+
 lint:
 	cd app && uv run ruff check . && uv run ruff format --check .
 	helm lint --quiet deploy/chart -f deploy/chart/values-local.yaml --set image.tag=lint
+
+test-alerts:     ## Each alert fires and clears on made-up data
+	$(PROMTOOL) test rules alerts_test.yaml
+
+dashboard:       ## Open Grafana on http://127.0.0.1:3000 until Ctrl+C
+	kubectl --context kind-tickets port-forward -n monitoring service/monitoring-grafana 3000:80
 
 test:            ## Order rule tests against real Postgres
 	docker compose up -d --wait postgres
@@ -35,6 +43,15 @@ rollbacks:       ## 5 rollbacks under load with client retries off. Needs make u
 
 baseline-cluster: ## p95 on the cluster with 1 and then 2 API replicas. Needs make up
 	cd app && uv run python -u checks/baseline.py --cluster
+
+alerts:          ## Cause a real fault for each alert and time it, about 15 minutes. Needs make up
+	cd app && uv run python -u checks/alerts.py
+
+quiet:           ## No alert fires during a normal run, a deploy and a rollback. Needs make up
+	cd app && uv run python -u checks/quiet.py
+
+screenshot:      ## Save docs/images/dashboard.png. Needs make up and Chrome
+	cd app && uv run python -u checks/screenshot.py
 
 worker-rate:     ## Orders one worker finishes per second. Needs make up, deletes its orders
 	cd app && uv run python -u checks/worker_rate.py

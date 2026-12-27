@@ -1,0 +1,62 @@
+{{- if .Values.monitoring.enabled }}
+{{- $ctx := merge (dict "component" "monitor") . }}
+# Reads the seat check, the backlog and the connection count from the database.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: monitor
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "tickets.labels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tickets.labels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "tickets.podSecurity" . | nindent 8 }}
+      {{- with .Values.nodeSelector.postgres }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: monitor
+          image: {{ include "tickets.image" . }}
+          args: [monitor]
+          ports: [{name: http, containerPort: 8000}]
+          env: {{- include "tickets.databaseEnv" . | nindent 12 }}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {cpu: "1", memory: 128Mi}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: tickets
+  labels: {app.kubernetes.io/name: tickets}
+spec:
+  jobLabel: app.kubernetes.io/component
+  selector:
+    matchLabels: {app.kubernetes.io/name: tickets}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: In, values: [api, worker, monitor]}
+  podMetricsEndpoints:
+    - port: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tickets
+  labels: {app.kubernetes.io/name: tickets}
+spec: {{- .Files.Get "files/alerts.yaml" | nindent 2 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tickets-dashboard
+  labels: {app.kubernetes.io/name: tickets, grafana_dashboard: "1"}
+data:
+  tickets.json: {{ .Files.Get "files/dashboard.json" | toJson }}
+{{- end }}
