@@ -30,4 +30,5 @@ jobs:
         run: |
           kubectl get pods -A -o wide
           kubectl get events --sort-by=.lastTimestamp | tail -30
+          kubectl get prometheusrules,podmonitors -A
           kubectl logs -l app.kubernetes.io/name=tickets --all-containers --prefix --tail=50

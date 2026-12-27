@@ -80,4 +80,5 @@ for started, kind, opened, problem in failures:
 stored = int(cluster.query(f"SELECT count(*) FROM orders WHERE event_id = {event}")[0][0])
 print(f"orders stored {stored}, replies 201 {sent.total() - len(failures)}")
 cluster.check_seats()
+cluster.check_monitoring_pods()
 sys.exit(bool(failures))

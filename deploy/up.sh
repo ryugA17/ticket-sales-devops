@@ -13,10 +13,27 @@ fi
 k wait --for=condition=Ready nodes --all --timeout=180s
 k apply -k deploy/metrics-server >/dev/null
 
-if ! k get secret tickets-db >/dev/null 2>&1; then
-  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' |
-    k create secret generic tickets-db --from-file=password=/dev/stdin
+# Passwords go through stdin, because other users can read command arguments.
+random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+k get secret tickets-db >/dev/null 2>&1 ||
+  k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
+
+STACK=kube-prometheus-stack-96.11.0
+STACK_SHA256=ac896d7acdda6d1e90abef05eb2006720c225deeb0eff77ac204b1ae65b61e03
+STACK_FILE=deploy/monitoring/.cache/$STACK.tgz
+if ! echo "$STACK_SHA256  $STACK_FILE" | sha256sum --check --status 2>/dev/null; then
+  mkdir -p deploy/monitoring/.cache
+  curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 -o "$STACK_FILE" \
+    "https://github.com/prometheus-community/helm-charts/releases/download/$STACK/$STACK.tgz"
+  echo "$STACK_SHA256  $STACK_FILE" | sha256sum --check --quiet
 fi
+k get namespace monitoring >/dev/null 2>&1 || k create namespace monitoring
+k get secret -n monitoring grafana-admin >/dev/null 2>&1 ||
+  k create secret generic -n monitoring grafana-admin \
+    --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin < <(random_password)
+helm upgrade --install monitoring "./$STACK_FILE" -n monitoring -f deploy/monitoring/values.yaml \
+  --wait --timeout 8m >/dev/null
+k apply -k deploy/monitoring/logs >/dev/null
 
 docker compose build --quiet api
 # A tag taken from the image content means every code change starts a rollout.
@@ -27,5 +44,7 @@ kind load docker-image "tickets:$TAG" --name "$CLUSTER" >/dev/null
 helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "$@" >/dev/null
 k rollout status -n kube-system deployment/metrics-server --timeout=120s
+k rollout status -n monitoring statefulset/loki --timeout=180s
+k rollout status -n monitoring deployment/alloy --timeout=180s
 k get pods -o wide
 echo "API: http://127.0.0.1:8080"

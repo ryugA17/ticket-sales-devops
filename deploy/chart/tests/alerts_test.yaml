@@ -1,0 +1,367 @@
+rule_files: [../files/alerts.yaml]
+evaluation_interval: 15s
+
+tests:
+  - name: a wrong seat count fires at once and clears
+    interval: 15s
+    input_series:
+      - series: 'tickets_seat_check_mismatched_events'
+        values: '0x7 1x7 0x20'
+    alert_rule_test:
+      - eval_time: 1m45s
+        alertname: SeatCountMismatch
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SeatCountMismatch
+        exp_alerts:
+          - exp_labels: {severity: "sev1"}
+            exp_annotations:
+              summary: "1 event(s) have a wrong seat count or are oversold"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCountMismatch.md
+      - eval_time: 5m
+        alertname: SeatCountMismatch
+        exp_alerts: []
+  - name: a missing seat check is reported and is not a healthy zero
+    interval: 15s
+    input_series:
+      - series: 'tickets_seat_check_mismatched_events'
+        values: '0x7 stale _x12 0x20'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: SeatCheckMissing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SeatCheckMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "The seat check gives no result, so overselling would not be noticed"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCheckMissing.md
+      - eval_time: 4m
+        alertname: SeatCountMismatch
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SeatCheckMissing
+        exp_alerts: []
+  - name: a seat check that never existed is reported
+    interval: 15s
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SeatCheckMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "The seat check gives no result, so overselling would not be noticed"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCheckMissing.md
+  - name: no API pod available
+    interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="default",deployment="api"}'
+        values: '2x7 0x7 2x20'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ApiDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: "sev1"}
+            exp_annotations:
+              summary: "No API pod can take orders"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/ApiDown.md
+      - eval_time: 5m
+        alertname: ApiDown
+        exp_alerts: []
+  - name: server errors
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="201"}'
+        values: '0+90x100'
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="500"}'
+        values: '0x20 10+10x20 210x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "10% of requests fail with a server error"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/HighErrorRate.md
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - name: a few failed requests stay quiet
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="201"}'
+        values: '0+5x40'
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="503"}'
+        values: '0x8 3x31'
+    alert_rule_test:
+      - eval_time: 3m30s
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - name: slow orders
+    interval: 15s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",method="POST",route="/orders",status="201",le="0.5"}'
+        values: '0+100x20 2000x20 2000+100x60'
+      - series: 'http_request_duration_seconds_bucket{job="api",method="POST",route="/orders",status="201",le="1"}'
+        values: '0+100x100'
+      - series: 'http_request_duration_seconds_bucket{job="api",method="POST",route="/orders",status="201",le="+Inf"}'
+        values: '0+100x100'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighLatency
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: HighLatency
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "p95 for POST /orders is 975ms, the target is 500 ms"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/HighLatency.md
+      - eval_time: 15m
+        alertname: HighLatency
+        exp_alerts: []
+  - name: orders waiting too long
+    interval: 15s
+    input_series:
+      - series: 'tickets_oldest_pending_order_seconds'
+        values: '0.2x7 40x9 0.2x20'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: OrderBacklog
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: OrderBacklog
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "The oldest pending order has waited 40s, the target is 30 s"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/OrderBacklog.md
+      - eval_time: 6m
+        alertname: OrderBacklog
+        exp_alerts: []
+  - name: kube-state-metrics stops
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api"}'
+        values: '1x40'
+      - series: 'up{job="worker"}'
+        values: '1x40'
+      - series: 'container_memory_working_set_bytes'
+        values: '1x40'
+      - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
+        values: '1x7 stale _x12 1x20'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: MonitoringDataMissing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: MonitoringDataMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2", source: "kube-state-metrics"}
+            exp_annotations:
+              summary: "No data from kube-state-metrics, so its alerts cannot fire"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
+      - eval_time: 7m
+        alertname: MonitoringDataMissing
+        exp_alerts: []
+  - name: every worker scrape fails
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api"}'
+        values: '1x40'
+      - series: 'container_memory_working_set_bytes'
+        values: '1x40'
+      - series: 'up{job="worker"}'
+        values: '0x20'
+      - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MonitoringDataMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2", source: "worker"}
+            exp_annotations:
+              summary: "No data from worker, so its alerts cannot fire"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
+  - name: a crashing pod, and one that restarted once
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="default",pod="worker-x",container="worker"}'
+        values: '0x7 1 1 2 2 2 3x4 stale'
+      - series: 'kube_pod_container_status_restarts_total{namespace="default",pod="api-y",container="api"}'
+        values: '0x7 1x20'
+    alert_rule_test:
+      - eval_time: 2m15s
+        alertname: PodCrashLooping
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 5m
+        alertname: PodCrashLooping
+        exp_alerts: []
+  - name: a lost node
+    interval: 15s
+    input_series:
+      - series: 'kube_node_status_condition{node="b",condition="Ready",status="true"}'
+        values: '1x7 0x9 1x20'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: NodeNotReady
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: NodeNotReady
+        exp_alerts:
+          - exp_labels: {severity: "sev3", node: "b", condition: "Ready", status: "true"}
+            exp_annotations:
+              summary: "Node b is not ready"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/NodeNotReady.md
+      - eval_time: 6m
+        alertname: NodeNotReady
+        exp_alerts: []
+  - name: a wrong seat count stays reported while the check is broken
+    interval: 15s
+    input_series:
+      - series: 'tickets_seat_check_mismatched_events{pod="old"}'
+        values: '0x7 1x7 stale'
+      - series: 'tickets_seat_check_mismatched_events{pod="new"}'
+        values: '_x40 0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SeatCountMismatch
+        exp_alerts:
+          - exp_labels: {severity: "sev1"}
+            exp_annotations:
+              summary: "1 event(s) have a wrong seat count or are oversold"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCountMismatch.md
+      - eval_time: 9m
+        alertname: SeatCountMismatch
+        exp_alerts:
+          - exp_labels: {severity: "sev1"}
+            exp_annotations:
+              summary: "1 event(s) have a wrong seat count or are oversold"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCountMismatch.md
+      - eval_time: 9m
+        alertname: SeatCheckMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "The seat check gives no result, so overselling would not be noticed"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/SeatCheckMissing.md
+      - eval_time: 11m
+        alertname: SeatCountMismatch
+        exp_alerts: []
+  - name: the API deployment is deleted
+    interval: 15s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="default",deployment="api"}'
+        values: '2x7 stale'
+      - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
+        values: '1x20 stale'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: "sev1"}
+            exp_annotations:
+              summary: "No API pod can take orders"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/ApiDown.md
+      # Now kube-state-metrics is gone too, so nothing is known about the API.
+      - eval_time: 7m
+        alertname: ApiDown
+        exp_alerts: []
+  - name: every order fails while few people buy
+    interval: 30s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="500"}'
+        values: '0+1x20 20x60'
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="201"}'
+        values: '0x20 0+1x60'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "100% of requests fail with a server error"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/HighErrorRate.md
+      - eval_time: 20m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - name: one failed request while few people buy
+    interval: 30s
+    input_series:
+      - series: 'http_requests_total{job="api",method="POST",route="/orders",status="500"}'
+        values: '0x5 1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts: []
+  - name: a crash loop with the longest pause stays reported
+    interval: 15s
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="default",pod="worker-x",container="worker"}'
+        values: '0x21 1x21 2x21 3x21 4x21 5x21'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 16m15s
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 21m45s
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 27m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 27m15s
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+      - eval_time: 32m
+        alertname: PodCrashLooping
+        exp_alerts:
+          - exp_labels: {severity: "sev3", pod: "worker-x"}
+            exp_annotations:
+              summary: "Pod worker-x keeps crashing"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md

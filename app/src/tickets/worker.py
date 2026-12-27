@@ -3,16 +3,15 @@ import queue
 import random
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import UUID
 
+from prometheus_client import Counter, generate_latest
 from psycopg_pool import ConnectionPool
 
 from tickets import payments
 from tickets.config import Settings
 from tickets.db import create_pool
+from tickets.http import serving
 from tickets.orders import Order, claim_next, finish
 
 MAX_ATTEMPTS = 5
@@ -21,6 +20,8 @@ ERROR_SECONDS = 1
 STALLED_SECONDS = 60
 
 log = logging.getLogger("tickets.worker")
+
+PAYMENTS = Counter("tickets_payments", "Orders finished by this worker", ["result"])
 
 
 class Worker:
@@ -61,8 +62,11 @@ class Worker:
         for thread in self._threads:
             thread.join()
 
-    def is_alive(self) -> bool:
-        return time.monotonic() - self._last_step < STALLED_SECONDS
+    def health(self) -> bytes:
+        idle = time.monotonic() - self._last_step
+        if idle > STALLED_SECONDS:
+            raise RuntimeError(f"no claim was attempted for {idle:.0f} seconds")
+        return b"ok"
 
     def step(self) -> bool:
         """Start one payment. Returns False when there is nothing to claim."""
@@ -95,7 +99,8 @@ class Worker:
         result = "cancelled" if order.attempts > MAX_ATTEMPTS else self._pay(order.id)
         with self._pool.connection() as conn:
             stored = payments.record(conn, order.id, result)
-            finish(conn, order.id, "confirmed" if stored == "paid" else "failed")
+            if finish(conn, order.id, "confirmed" if stored == "paid" else "failed"):
+                PAYMENTS.labels(stored).inc()
 
     def run(self) -> None:
         while not self._stopping.is_set():
@@ -108,24 +113,6 @@ class Worker:
                 self._stopping.wait(pause)
 
 
-@contextmanager
-def _serve_health(worker: Worker, port: int) -> Iterator[None]:
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            known = self.path == "/healthz"
-            self.send_response(404 if not known else 200 if worker.is_alive() else 503)
-            self.end_headers()
-
-        def log_message(self, *_: object) -> None:
-            pass
-
-    server = ThreadingHTTPServer(("", port), Handler)
-    threading.Thread(target=server.serve_forever, name="health", daemon=True).start()
-    yield
-    server.shutdown()
-    server.server_close()
-
-
 def run(settings: Settings, stopping: threading.Event) -> None:
     def pay(_order_id: UUID) -> payments.Result:
         time.sleep(settings.payment_seconds)
@@ -134,7 +121,7 @@ def run(settings: Settings, stopping: threading.Event) -> None:
     with (
         create_pool(settings) as pool,
         Worker(pool, pay, settings.claim_seconds, settings.worker_concurrency, stopping) as worker,
-        _serve_health(worker, settings.port),
+        serving(settings.port, {"/healthz": worker.health, "/metrics": generate_latest}),
     ):
         log.info("worker started, %d payments at once", settings.worker_concurrency)
         worker.run()

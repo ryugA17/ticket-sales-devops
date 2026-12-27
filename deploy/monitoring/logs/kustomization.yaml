@@ -1,0 +1,5 @@
+namespace: monitoring
+resources: [loki.yaml, alloy.yaml]
+configMapGenerator:
+  - {name: loki, files: [config.yaml=loki-config.yaml]}
+  - {name: alloy, files: [config.alloy]}

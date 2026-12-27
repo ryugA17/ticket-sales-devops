@@ -1,3 +1,5 @@
+monitoring: {enabled: true}
+
 api:
   nodePort: 30080
 
