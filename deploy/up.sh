@@ -18,6 +18,15 @@ random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 k get secret tickets-db >/dev/null 2>&1 ||
   k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
 
+# Helm was killed halfway, which locks the release.
+if [[ $(helm status tickets 2>/dev/null) =~ STATUS:\ pending-(upgrade|rollback) ]]; then
+  helm rollback tickets --timeout 3m
+fi
+if helm get values tickets 2>/dev/null | grep -q 'repository: check/'; then
+  echo "A check was stopped before it could clean up. Its faults must not become real issues."
+  k delete secret/github-token configmap/incident-bot-ready --ignore-not-found
+fi
+
 STACK=kube-prometheus-stack-96.11.0
 STACK_SHA256=ac896d7acdda6d1e90abef05eb2006720c225deeb0eff77ac204b1ae65b61e03
 STACK_FILE=deploy/monitoring/.cache/$STACK.tgz
@@ -37,7 +46,8 @@ k apply -k deploy/monitoring/logs >/dev/null
 
 docker compose build --quiet api
 # A tag taken from the image content means every code change starts a rollout.
-TAG=$(docker image inspect tickets:local --format '{{.Id}}' | cut -d: -f2 | cut -c1-12)
+# The prefix keeps it text. Helm reads a hash with only digits as a number and changes it.
+TAG=build-$(docker image inspect tickets:local --format '{{.Id}}' | cut -d: -f2 | cut -c1-12)
 docker tag tickets:local "tickets:$TAG"
 kind load docker-image "tickets:$TAG" --name "$CLUSTER" >/dev/null
 
@@ -53,6 +63,15 @@ EOF
 fi
 helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "$@" >/dev/null
+# Alerts during the first install are normal. The bot gets its token after it forgot them. The
+# marker is needed because the first run may stop halfway.
+if ! k get configmap incident-bot-ready >/dev/null 2>&1; then
+  k rollout status -n monitoring --timeout=300s \
+    statefulset/prometheus-monitoring-kube-prometheus-prometheus
+  (cd app && uv run python checks/fake_bot.py)
+  k create configmap incident-bot-ready
+fi
+./deploy/github-token.sh cluster
 k rollout status -n kube-system deployment/metrics-server --timeout=120s
 k rollout status -n monitoring statefulset/loki --timeout=180s
 k rollout status -n monitoring deployment/alloy --timeout=180s

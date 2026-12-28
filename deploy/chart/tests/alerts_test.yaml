@@ -2,6 +2,19 @@ rule_files: [../files/alerts.yaml]
 evaluation_interval: 15s
 
 tests:
+  - name: the heartbeat always fires and carries the time
+    interval: 15s
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AlwaysFiring
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations: {at: "60"}
+      - eval_time: 5m
+        alertname: AlwaysFiring
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations: {at: "300"}
   - name: a wrong seat count fires at once and clears
     interval: 15s
     input_series:
@@ -177,6 +190,33 @@ tests:
       - eval_time: 7m
         alertname: MonitoringDataMissing
         exp_alerts: []
+  - name: the API is down, and its data comes back later than its pods
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api"}'
+        values: '1x7 stale _x19 1x20'
+      - series: 'up{job="worker"}'
+        values: '1x50'
+      - series: 'container_memory_working_set_bytes'
+        values: '1x50'
+      - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
+        values: '1x50'
+      - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="api"}'
+        values: '1x7 0x16 1x25'
+    alert_rule_test:
+      - eval_time: 5m  # still active, so that an open incident does not look recovered
+        alertname: MonitoringDataMissing
+        exp_alerts:
+          - exp_labels: {severity: "sev2", source: "api", job: "api"}
+            exp_annotations:
+              summary: "No data from api, so its alerts cannot fire"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
+      - eval_time: 6m30s
+        alertname: MonitoringDataMissing
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: ApiDown
+        exp_alerts: []
   - name: every worker scrape fails
     interval: 15s
     input_series:
@@ -188,6 +228,8 @@ tests:
         values: '0x20'
       - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
         values: '1x40'
+      - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="api"}'
+        values: '2x40'
     alert_rule_test:
       - eval_time: 2m
         alertname: MonitoringDataMissing
@@ -365,3 +407,22 @@ tests:
             exp_annotations:
               summary: "Pod worker-x keeps crashing"
               runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+
+  - interval: 15s
+    input_series:
+      - series: incident_bot_github_rejected{job="incident-bot"}
+        values: "0x7 1x8 0x8"
+    alert_rule_test:
+      - eval_time: 2m45s
+        alertname: GitHubTokenRejected
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: GitHubTokenRejected
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: GitHub rejects the token of the incident bot, so incidents do not become issues
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/GitHubTokenRejected.md
+      - eval_time: 5m
+        alertname: GitHubTokenRejected
+        exp_alerts: []

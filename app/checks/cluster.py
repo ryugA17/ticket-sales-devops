@@ -1,8 +1,10 @@
 """The app running on the local kind cluster, with the same interface as stack.Stack."""
 
 import json
+import signal
 import subprocess
 import sys
+from datetime import UTC, datetime
 
 from stack import ROOT
 
@@ -31,6 +33,9 @@ def require_local_kind() -> None:
         )
 
 
+BEGAN = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # like the times of Kubernetes
+
+
 class Cluster:
     """Can only be created for the local kind cluster."""
 
@@ -51,16 +56,23 @@ class Cluster:
         ).stdout  # fmt: skip
 
     def helm(self, *args: str) -> str:
-        return subprocess.run(
-            ["helm", "--kube-context", CONTEXT, *args],
-            check=True, text=True, stdout=subprocess.PIPE, cwd=ROOT,
-        ).stdout  # fmt: skip
+        # A signal waits until Helm is done. Helm stopped halfway leaves the release locked.
+        signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        try:
+            return subprocess.run(
+                ["helm", "--kube-context", CONTEXT, *args],
+                check=True, text=True, stdout=subprocess.PIPE, cwd=ROOT,
+            ).stdout  # fmt: skip
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
-    def configure(self, *settings: str, timeout: str = "3m") -> None:
+    def configure(self, *settings: str, timeout: str = "3m", note: str = "") -> None:
         """Change chart values, keep the rest, and wait for the rollout."""
         flags = [flag for setting in settings for flag in ("--set", setting)]
         self.helm(
             "upgrade", "tickets", "deploy/chart", "--reuse-values", *flags,
+            *(["--description", note] if note else []),
             "--wait", "--wait-for-jobs", "--timeout", timeout,
         )  # fmt: skip
 
@@ -85,7 +97,10 @@ class Cluster:
         )
 
     def check_monitoring_pods(self) -> None:
-        """No monitoring container may have restarted or run out of memory."""
+        """No monitoring container may have restarted since this check began, or run out of memory.
+
+        Earlier restarts do not count, because `make pause` and `make resume` cause them.
+        """
         pods = json.loads(self.kubectl("get", "pods", "-n", "monitoring", "-o", "json"))["items"]
         containers = [
             (pod["metadata"]["name"], status)
@@ -95,7 +110,7 @@ class Cluster:
         restarted = [
             f"{pod}/{s['name']}: {s['restartCount']} restarts, last {s['lastState']}"
             for pod, s in containers
-            if s["restartCount"] or s["lastState"]
+            if s["lastState"] and s["lastState"]["terminated"]["finishedAt"] >= BEGAN
         ]
         # The kernel's counters. They also see a killed child process that restarts no container.
         read = "find /sys/fs/cgroup -path '*-pod*.slice/memory.events' | xargs grep -h '^oom_kill '"

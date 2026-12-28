@@ -44,6 +44,13 @@ postgres:
 # Needs the Prometheus Operator in the cluster.
 monitoring: {enabled: false}
 
+incidentBot:
+  repository: ryugA17/ticket-sales-devops
+  githubApi: https://api.github.com
+  # A Secret with the key "token". The bot also starts without it.
+  tokenSecret: github-token
+  prometheusUrl: http://prometheus-operated.monitoring.svc:9090
+
 nodeSelector:
   app: {}
   postgres: {}

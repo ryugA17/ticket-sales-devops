@@ -1,6 +1,13 @@
 groups:
   - name: tickets
     rules:
+      - alert: AlwaysFiring
+        # A heartbeat, not a fault. A check outside the cluster reports when it stops.
+        # The time shows when Prometheus evaluated it, because Alertmanager repeats old alerts.
+        expr: vector(time())
+        labels: {severity: none}
+        annotations:
+          at: '{{ $value | printf "%.0f" }}'
       - alert: SeatCountMismatch
         # If the check stops, its last result counts for an hour. No data must not end a SEV1.
         expr: >
@@ -61,9 +68,14 @@ groups:
           runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/OrderBacklog.md
           summary: "The oldest pending order has waited {{ $value | humanizeDuration }}, the target is 30 s"
       - alert: MonitoringDataMissing
+        # After ApiDown or OrderBacklog, the data of the new pods can come later than the pods.
+        # While they fire, Alertmanager holds this alert back.
         expr: >
-          label_replace(absent(http_requests_total{job="api"}), "source", "api", "", "")
-          or label_replace(absent(up{job="worker"} == 1), "source", "worker", "", "")
+          (label_replace(absent(http_requests_total{job="api"}), "source", "api", "", "")
+          or label_replace(absent(up{job="worker"} == 1), "source", "worker", "", ""))
+          unless on() (
+            last_over_time(ALERTS{alertname=~"ApiDown|OrderBacklog", alertstate="firing"}[2m])
+            unless on() ALERTS{alertname=~"ApiDown|OrderBacklog", alertstate="firing"})
           or label_replace(absent(kube_node_status_condition), "source", "kube-state-metrics", "", "")
           or label_replace(absent(container_memory_working_set_bytes), "source", "kubelet", "", "")
         for: 1m
@@ -71,6 +83,15 @@ groups:
         annotations:
           runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
           summary: "No data from {{ $labels.source }}, so its alerts cannot fire"
+      - alert: GitHubTokenRejected
+        # The bot tests its token every 5 minutes. This issue can only open once the token works
+        # again, so look at the dashboard. The outside check also shows a desktop notification.
+        expr: max(incident_bot_github_rejected) > 0
+        for: 1m
+        labels: {severity: sev2}
+        annotations:
+          runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/GitHubTokenRejected.md
+          summary: GitHub rejects the token of the incident bot, so incidents do not become issues
       - alert: PodCrashLooping
         # Counts restarts. The CrashLoopBackOff state is brief, so scrapes often miss it.
         # Kubernetes waits up to 5 minutes between restarts, so 20 minutes always holds several.

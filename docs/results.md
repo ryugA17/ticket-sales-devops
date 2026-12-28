@@ -313,3 +313,54 @@ The old code missed as well, so this change is not the cause. A browser was open
 
 - The first version used the driver's pipeline and passed every test, but a trace of the messages showed that it still waited before `COMMIT`. The test that reads this trace was added then, and failed on that version.
 - The second version fixed that, but its pipeline used about a third more of the API's CPU per order in a small benchmark, 0.35 ms against 0.26 ms. The API's CPU is the next limit, so the pipeline was dropped. The final version uses no more than the old code.
+
+## PR5 incident bot, 28 and 29 December 2026
+
+The local cluster, with real faults. Most runs used a fake GitHub on the laptop. One run used the real one. Run `make incidents` and `make laptop` to repeat them.
+
+**From a fault to an issue**
+
+| Fault | Runs | Fault to alert | Fault to issue | Repair to closed issue |
+| --- | --- | --- | --- | --- |
+| Every payment worker stops | 3 | 113, 99, 98 s | 118, 105, 113 s | 85, 113, 118 s |
+| Prometheus stops | 5 | no alert can fire | 162, 132, 162, 147, 122 s | 30, 45, 15, 45, 57 s |
+| The bot stops, seen by the check as a systemd service | 1 | no alert is needed | 141 s | 15 s |
+
+The last run of the first two rows is the one with the real GitHub. There the issue came 14 seconds after the alert, and 5 and 6 seconds after it with the fake one. The target is 60 seconds. Most of the time before an alert is the alert's own waiting time. The outside check waits until the heartbeat is 3 minutes old, and a heartbeat can already be a minute old when the fault begins.
+
+**When a part is down, nothing is lost**
+
+| Case | Runs | Result |
+| --- | --- | --- |
+| GitHub is down for a whole incident | 2 | Issue opened and closed 5 and 20 s after GitHub was back |
+| The bot is down when an alert fires | 2 | Issue opened 5 and 3 s after the bot was back |
+| The bot is down for a whole incident | 2 | Closed issue there 16 and 21 s after the bot was back, found in the history of Prometheus |
+| An alert repeats | 2 | One issue, with the count of notifications |
+| Prometheus stops for 5.5 minutes while an alert fires | 2 | One issue, which stayed open until the real repair |
+| GitHub answers 401 to the token | 3 | Desktop notification after 101 s each time. Alert after 170, 179 and 165 s |
+| `make pause` for 4 minutes, then `make resume` | 3 | No issue. The heartbeat was back after 92, 87 and 97 s |
+
+Both full runs made 6 faults and 6 issues, all closed at the end. With the real GitHub, two faults opened one issue each, and both closed. The first run of each row used an earlier build of the bot. The last fake run and the real run used the final one. The time for the 401 depends on the bot, which tests its token every 5 minutes, so it can take up to 6 minutes.
+
+The outside check cannot notice that the laptop is off. The other limits are in the [incident process](incident-process.md#what-this-cannot-detect).
+
+**Other checks on the final bot**
+
+- 129 tests pass.
+- Every alert fired for its real fault and cleared. A normal run, a deploy and a rollback raised no alert, with 35,900 orders, 0 failed requests and 0 lost orders.
+- Five rollbacks with retries off: 0 failed requests in 52,292 orders. Deleting a pod, a deploy, and a deploy with a rollback: 0 failed requests in 30,210 orders. No order was lost.
+- The token is only in the private file on the laptop and in one Secret of the local cluster. It is not in the git history, the logs, the Helm values or the issues.
+
+**Known limit**
+
+The webhook of the bot has no password, so a program inside the cluster could send it a false alert. That is acceptable for a local cluster with one user. It needs a network policy before the bot runs on AWS.
+
+**Mistakes found on the way**
+
+- The outside check never got a heartbeat, because of one `kubectl` option. Its issue still opened when Prometheus stopped, so only the missing recovery showed it. The live test now first checks that a healthy cluster is quiet.
+- Stopped workers opened two issues, OrderBacklog and MonitoringDataMissing. The second is now held back.
+- The bot closed an incident when Alertmanager said so. A review showed that this can be wrong: Alertmanager also reports the end when Prometheus stops, and sometimes reports none. The bot now asks Prometheus.
+- A token that can read but not write was not reported. Neither was a bot that could not save alerts.
+- Test faults could become real issues, for example when the terminal was closed during a test. The tests now use a fake GitHub and clean up after a signal, and `make up` repairs what a hard kill leaves.
+- `make up` named the image after 12 characters of its hash. One hash had only digits. Helm read it as a number, changed it, and no new pod could start. This was possible since PR2, in about 1 of 280 builds. The name now starts with `build-`.
+- The rollback check failed once because of container restarts. `make pause` had caused them. The check now counts only restarts that happen while it runs.

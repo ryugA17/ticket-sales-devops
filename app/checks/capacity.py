@@ -20,6 +20,7 @@ from pathlib import Path
 
 import psycopg
 from cluster import Cluster
+from fake_bot import fake_github
 from prometheus import Prometheus, forward, prometheus
 from watching import watching
 
@@ -260,6 +261,7 @@ def load_test(
         "get", "secret", "tickets-db", "-o", "go-template={{.data.password | base64decode}}"
     )
     with (
+        fake_github(cluster),  # an overload here must not open a real issue
         prometheus() as prom,
         forward("pod/postgres-0", 15440, 5432, namespace="default"),
         psycopg.connect(
@@ -269,7 +271,9 @@ def load_test(
         # First, because bad data left by an earlier run may be what keeps an alert active.
         cluster.empty_database()
         # An earlier run may still show in the alerts, because they look back a few minutes.
-        while prom.query("ALERTS"):
+        deadline = time.monotonic() + 1800
+        while alerts := prom.query('ALERTS{severity!="none"}'):
+            assert time.monotonic() < deadline, f"alerts that do not clear: {alerts}"
             time.sleep(5)
         ids = conn.execute(
             "INSERT INTO events (name, capacity) SELECT 'load ' || n, %s"
