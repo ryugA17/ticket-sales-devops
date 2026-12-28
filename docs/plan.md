@@ -169,13 +169,14 @@ Files: `app/checks/capacity.py`, `app/checks/locustfile.py`, `app/checks/autosca
 
 ### PR5. Incident bot and process
 Files: `app/src/tickets/incidents.py`, `docs/incident-process.md`, `docs/incidents/TEMPLATE.md`
-- [ ] The bot receives Alertmanager webhooks. It opens one GitHub issue per incident with severity, start time, dashboard and runbook links. It adds the times and closes the issue when the alert clears. A repeated webhook never opens a second issue.
-- [ ] An alert that always fires goes to a free check outside the cluster. That check reports when the alert stops arriving, so a dead Prometheus, Alertmanager or `infra` node is noticed. It needs no card and no paid plan.
-- [ ] Live: stop Prometheus. The outside check reports it. Record how long that took.
-- [ ] The process page defines severity levels, the steps (detect, acknowledge, mitigate, resolve, review) and who does what. SEV1 is overselling or a full outage. SEV2 is a missed service target. SEV3 has no user impact.
-- [ ] Unit: webhook tests cover firing, repeat, resolved and GitHub being down.
-- [ ] Live: scale the worker to zero. One issue opens, then gets the times and closes after recovery.
-- [ ] Perf: time from alert firing to issue is under 60 seconds.
+- [x] The bot receives Alertmanager webhooks. It opens one GitHub issue per incident with severity, start time, dashboard and runbook links. It adds the times and closes the issue when the alert clears. A repeated webhook never opens a second issue.
+- [x] An alert that always fires goes to a free check outside the cluster. That check reports when the alert stops arriving, so a dead Prometheus, Alertmanager or `infra` node is noticed. It needs no card and no paid plan.
+- [x] Live: stop Prometheus. The outside check reports it. Record how long that took.
+- [x] The process page defines severity levels, the steps (detect, acknowledge, mitigate, resolve, review) and who does what. SEV1 is overselling or a full outage. SEV2 is a missed service target. SEV3 has no user impact.
+- [x] Unit: webhook tests cover firing, repeat, resolved and GitHub being down.
+- [x] Live: scale the worker to zero. One issue opens, then gets the times and closes after recovery.
+- [x] Perf: time from alert firing to issue is under 60 seconds.
+- [ ] Live with the real GitHub: needs the token from the user, then `checks/incidents.py --github`.
 
 ### PR6. Terraform for k3s on EC2
 Files: `infra/`, `Makefile`, CI

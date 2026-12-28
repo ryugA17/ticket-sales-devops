@@ -313,3 +313,42 @@ The old code missed as well, so this change is not the cause. A browser was open
 
 - The first version used the driver's pipeline and passed every test, but a trace of the messages showed that it still waited before `COMMIT`. The test that reads this trace was added then, and failed on that version.
 - The second version fixed that, but its pipeline used about a third more of the API's CPU per order in a small benchmark, 0.35 ms against 0.26 ms. The API's CPU is the next limit, so the pipeline was dropped. The final version uses no more than the old code.
+
+## PR5 incident bot, 28 December 2026
+
+The local cluster, with real faults. A fake GitHub on the laptop took the issues, so **nothing here was tested against the real GitHub yet**. Run `make incidents` to repeat it.
+
+**From a fault to an issue**
+
+| Fault | Fault to alert | Fault to issue | Repair to closed issue |
+| --- | --- | --- | --- |
+| Every payment worker stops | 113 s | 118 s | 85 s |
+| Prometheus stops, two runs | no alert can fire | 162 and 132 s | 30 and 45 s |
+| The bot stops, seen by the check as a systemd service | no alert is needed | 141 s | 15 s |
+
+The issue came 5 seconds after the alert. The target was 60 seconds. Most of the time before the alert is the alert's own waiting time. The outside check waits until the heartbeat is 3 minutes old, and a heartbeat can already be a minute old when the fault begins.
+
+**When a part is down, nothing is lost**
+
+| Case | Result |
+| --- | --- |
+| GitHub is down for a whole incident | Issue opened and closed 5 s after GitHub was back |
+| The bot is down when an alert fires | Issue opened 5 s after the bot was back |
+| The bot is down for a whole incident | Closed issue there 16 s after the bot was back, found in the history of Prometheus |
+| An alert repeats | One issue, with the count of notifications |
+| Prometheus stops for 5.5 minutes while an alert fires | One issue, which stayed open until the real repair |
+
+One full run made 6 faults and 6 issues, all closed at the end. The outside check cannot notice that the laptop is off. The other limits are in the [incident process](incident-process.md#what-this-cannot-detect).
+
+**Other checks**
+
+- 113 tests pass. Thirteen deliberate breaks of the bot each made a test fail, one of them only after that test was improved.
+- Every alert fired for its real fault and cleared. A normal run, a deploy and a rollback raised no alert, with 37,043 orders, 0 failed requests and 0 lost orders.
+- Before the last fixes to the bot: five rollbacks with retries off had 0 failed requests in 53,210 orders. Deleting a pod, a deploy, and a deploy with a rollback had 0 failed requests in 31,113 orders. No order was lost.
+
+**Mistakes found on the way**
+
+- The outside check never got a heartbeat, because of one `kubectl` option. Its issue still opened when Prometheus stopped, so only the missing recovery showed it. The live test now first checks that a healthy cluster is quiet.
+- Stopped workers opened two issues, OrderBacklog and MonitoringDataMissing. The second is now held back.
+- The bot closed an incident when Alertmanager said so. A review showed that this can be wrong: Alertmanager also reports the end when Prometheus stops, and sometimes reports none. The bot now asks Prometheus. Closing takes up to 25 seconds longer.
+- `make alerts` would have opened real issues for its test faults. It now uses the fake GitHub.
