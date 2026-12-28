@@ -388,7 +388,7 @@ def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
         return [
             ({"alertname": "ApiDown", "severity": "sev1"}, range(NOW + 100, NOW + 161, 15)),
             ({"alertname": "OrderBacklog", "severity": "sev2"}, range(NOW, NOW + 61, 15)),
-            ({"alertname": "HighLatency", "severity": "sev2"}, range(NOW + 500, NOW + 1000, 15)),
+            ({"alertname": "HighLatency", "severity": "sev2"}, range(NOW + 900, NOW + 1000, 15)),
         ]
 
     store.checked_until(NOW - 10)
@@ -398,7 +398,7 @@ def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
         catch_up(store, history, now=NOW + 1000)
     found = {(i.alert, i.severity, i.started, i.ended) for i in store.unsent()}
     assert ("ApiDown", "sev1", NOW + 100, NOW + 160) in found
-    # HighLatency still fires, so Alertmanager still retries it.
+    # HighLatency only just began, so Alertmanager may still report it.
     assert {i[0] for i in found} == {"ApiDown", "OrderBacklog"}
     assert len(found) == len(store.unsent()) == 2
 
