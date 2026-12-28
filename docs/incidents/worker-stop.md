@@ -4,7 +4,7 @@ Issue: [#13](https://github.com/ryugA17/ticket-sales-devops/issues/13). Severity
 
 ## Summary
 
-No order was paid for about 1 minute 50 seconds. Buyers could still order, and no order was lost. Starting the workers again cleared the backlog in less than 30 seconds.
+No order was paid for about 1 minute 50 seconds. Buyers could still order, and no order was lost. After the workers started again, the backlog was gone in about 1 minute. In a second run that took almost 2 minutes.
 
 ## Timeline
 
@@ -35,10 +35,25 @@ Someone scaled the workers to zero by hand. The orders wait in the database, so 
 
 - The queue in the database kept every order.
 - One issue opened, because MonitoringDataMissing was held back.
-- The plan was to add workers for the backlog. That was not needed: 3 workers cleared it at this load of 182 orders per second. A backlog during a sale with 660 orders per second would take longer. This drill does not show how long.
+- The plan was to add workers for the backlog. That was not needed: 3 workers cleared about 20,000 orders while 182 new ones came in per second. A backlog during a sale with 660 orders per second would take longer. This drill does not show how long.
+
+## The second run
+
+The script changed after a review, so the drill ran again, [#22](https://github.com/ryugA17/ticket-sales-devops/issues/22).
+
+| | First run | Second run |
+| --- | --- | --- |
+| Time to detect | 106 s | 119 s |
+| Time to recover | 139 s | 226 s |
+| Most orders waiting | About 19,600 | About 22,200 |
+| From the repair until the backlog was gone | About 1 minute | Almost 2 minutes |
+| Failed requests | 0 of 37,983 | 0 of 53,713 |
+| Accepted orders lost | 0 of 41,976 | 0 of 57,682 |
+
+The workers cleared the second backlog more slowly. The cause is not known.
 
 ## Follow-up
 
 | Action | Issue | Done |
 | --- | --- | --- |
-| None |  |  |
+| Find out why the same backlog can take twice as long to clear | None yet | No |
