@@ -1,7 +1,7 @@
 """Real faults become GitHub issues, also when GitHub, the bot or Prometheus stops.
 
 uv run python -u checks/incidents.py           every case, with a fake GitHub on this machine
-uv run python -u checks/incidents.py --prometheus  only the last case
+uv run python -u checks/incidents.py --prometheus  the cases where Prometheus stops
 uv run python -u checks/incidents.py --github  two incidents in the real repository
 """
 
@@ -18,12 +18,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from cluster import Cluster
-from prometheus import Prometheus, prometheus
-from stack import ROOT
-from traffic import Traffic
-
-sys.path.append(str(ROOT / "app" / "tests"))
+from fake_bot import TOKEN, fake_github, refuse_outside_check
 from fake_github import FakeGitHub
+from prometheus import Prometheus, prometheus
+from traffic import Traffic
 
 from tickets.incidents import cluster_heartbeat
 
@@ -87,16 +85,19 @@ class WrongSeatCount:
         self._prom = prom
         self._event = cluster.new_event(100)
 
-    def _change(self, by: int) -> None:
+    def change(self, by: int) -> None:
         cluster.query(f"UPDATE events SET reserved = reserved + {by} WHERE id = {self._event}")
 
-    def start(self) -> tuple[float, float]:
+    @contextmanager
+    def happening(self) -> Iterator[float]:
+        """Give the time of the fault once its alert fires. Repair it at the end in any case."""
         began = time.time()
-        self._change(1)
-        return began, wait("SeatCountMismatch", lambda: "SeatCountMismatch" in self._prom.firing())
-
-    def repair(self) -> None:
-        self._change(-1)
+        self.change(1)
+        try:
+            wait("SeatCountMismatch", lambda: "SeatCountMismatch" in self._prom.firing())
+            yield began
+        finally:
+            self.change(-1)
         wait("SeatCountMismatch clears", lambda: "SeatCountMismatch" not in self._prom.firing())
 
 
@@ -124,11 +125,10 @@ def github_down(prom: Prometheus, issues: Issues, github: FakeGitHub, fault: Wro
     print("== GitHub is down for a whole incident")
     github.fail_with = 503
     try:
-        fault.start()
-        before = len(github.requests)
-        wait("the bot tries GitHub", lambda: len(github.requests) > before + 1)
-        fault.repair()
-        time.sleep(75)  # Alertmanager reports the end after up to a minute
+        with fault.happening():
+            before = len(github.requests)
+            wait("the bot tries GitHub", lambda: len(github.requests) > before + 1)
+        time.sleep(90)  # until the bot knows that the alert has cleared
         assert not issues.about("SeatCountMismatch")
     finally:
         github.fail_with = None
@@ -140,19 +140,18 @@ def github_down(prom: Prometheus, issues: Issues, github: FakeGitHub, fault: Wro
 def bot_down(prom: Prometheus, issues: Issues, fault: WrongSeatCount) -> None:
     print("== the bot is down when an alert fires, and the alert lasts longer")
     scale("deploy/incident-bot", 0)
-    began, _ = fault.start()
-    time.sleep(60)
-    scale("deploy/incident-bot", 1)
-    back = time.time()
-    opened = issues.wait_for("SeatCountMismatch", 2, "open")
+    with fault.happening() as began:
+        time.sleep(60)
+        scale("deploy/incident-bot", 1)
+        back = time.time()
+        opened = issues.wait_for("SeatCountMismatch", 2, "open")
     print(f"   fault to issue {opened - began:.0f} s, {opened - back:.0f} s after the bot was back")
-    fault.repair()
     issues.wait_for("SeatCountMismatch", 2, "closed")
 
     print("== the bot is down for a whole incident")
     scale("deploy/incident-bot", 0)
-    fault.start()
-    fault.repair()
+    with fault.happening():
+        pass
     # Longer than Alertmanager retries before it looks at the alert again.
     time.sleep(90)
     scale("deploy/incident-bot", 1)
@@ -210,26 +209,56 @@ def outside_check(**env: str) -> Iterator[None]:
             process.wait(timeout=30)
 
 
+def prometheus_replicas(count: int) -> None:
+    cluster.kubectl(
+        "patch", "-n", "monitoring", "prometheus/monitoring-kube-prometheus-prometheus",
+        "--type=merge", "-p", json.dumps({"spec": {"replicas": count}}),
+    )  # fmt: skip
+
+
 def prometheus_stops(issues: Issues) -> None:
     print("== Prometheus stops")
-
-    def replicas(count: int) -> None:
-        cluster.kubectl(
-            "patch", "-n", "monitoring", "prometheus/monitoring-kube-prometheus-prometheus",
-            "--type=merge", "-p", json.dumps({"spec": {"replicas": count}}),
-        )  # fmt: skip
-
     began = time.time()
     try:
-        replicas(0)
+        prometheus_replicas(0)
         opened = issues.wait_for("MonitoringDown", 1, "open")
     finally:
-        replicas(1)
+        prometheus_replicas(1)
         repaired = time.time()
     closed = issues.wait_for("MonitoringDown", 1, "closed")
     print(
         f"   fault to issue {opened - began:.0f} s, repair to closed issue"
         f" {closed - repaired:.0f} s"
+    )
+
+
+def prometheus_stops_during_an_incident(issues: Issues) -> None:
+    """Alertmanager then reports after about 4 minutes that the alert is over. It is not."""
+    print("== Prometheus stops while an alert fires")
+    with prometheus() as prom:
+        fault = WrongSeatCount(prom)
+    began = time.time()
+    fault.change(1)
+    try:
+        opened = issues.wait_for("SeatCountMismatch", 1, "open")
+        try:
+            prometheus_replicas(0)
+            time.sleep(330)
+        finally:
+            prometheus_replicas(1)
+            cluster.kubectl("rollout", "status", "-n", "monitoring",
+                            "statefulset/prometheus-monitoring-kube-prometheus-prometheus",
+                            "--timeout=180s")  # fmt: skip
+        time.sleep(150)
+        found = issues.about("SeatCountMismatch")
+        assert [issue["state"] for issue in found] == ["open"], found
+    finally:
+        fault.change(-1)
+    repaired = time.time()
+    closed = issues.wait_for("SeatCountMismatch", 1, "closed")
+    print(
+        f"   fault to issue {opened - began:.0f} s, one issue that stayed open,"
+        f" repair to closed issue {closed - repaired:.0f} s"
     )
 
 
@@ -245,34 +274,9 @@ def with_the_real_github() -> None:
         print(f"   {issues.about(alert)[0]['html_url']}")
 
 
-def forget_the_faults(repository: str) -> None:
-    """Otherwise the bot would find them in the history and report them to the real GitHub."""
-    code = (
-        "import sys, time; from pathlib import Path; from tickets.incidents import Store;"
-        " Store(Path('/data', sys.argv[1].replace('/', '_') + '.db')).checked_until(time.time())"
-    )
-    scale("deploy/incident-bot", 1)
-    cluster.kubectl("exec", "deploy/incident-bot", "--", "python", "-c", code, repository)
-
-
 def with_a_fake_github() -> None:
-    each = "{{range .IPAM.Config}}{{println .Gateway}}{{end}}"
-    gateways = subprocess.run(
-        ["docker", "network", "inspect", "kind", "-f", each],
-        check=True, text=True, stdout=subprocess.PIPE,
-    ).stdout.split()  # fmt: skip
-    address = next(gateway for gateway in gateways if "." in gateway)
-    repository, token = f"check/{time.time():.0f}", "not-a-real-token"
-    github = FakeGitHub(address, token, repository)
-    issues = Issues(lambda: github.issues)
-    normal = cluster.values("incidentBot")
-    cluster.kubectl("create", "secret", "generic", "fake-github", f"--from-literal=token={token}")
-    try:
-        cluster.configure(
-            f"incidentBot.githubApi={github.url}",
-            f"incidentBot.repository={repository}",
-            "incidentBot.tokenSecret=fake-github",
-        )
+    with fake_github(cluster) as (github, repository):
+        issues = Issues(lambda: github.issues)
         if "--prometheus" not in sys.argv:
             with prometheus() as prom:
                 assert not prom.firing(), f"already firing: {prom.firing()}"
@@ -281,25 +285,23 @@ def with_a_fake_github() -> None:
                     normal_incident(prom, issues)
                     github_down(prom, issues, github, fault)
                     bot_down(prom, issues, fault)
+        else:
+            prometheus_stops_during_an_incident(issues)
         with tempfile.NamedTemporaryFile("w") as file:
-            file.write(token)
+            file.write(TOKEN)
             file.flush()
             with outside_check(
                 GITHUB_API=github.url, GITHUB_REPOSITORY=repository, GITHUB_TOKEN_FILE=file.name
             ):
                 prometheus_stops(issues)
-    finally:
-        forget_the_faults(normal["repository"])
-        cluster.configure(*(f"incidentBot.{key}={value}" for key, value in normal.items()))
-        cluster.kubectl("delete", "secret", "fake-github")
-        github.close()
     print("issues:", sorted(i["title"] for i in github.issues))
     # Workers, the crashing pod, three seat faults and Prometheus. The stopped workers also raise
     # MonitoringDataMissing, which belongs to the same incident and must not open another issue.
-    assert len(github.issues) == (1 if "--prometheus" in sys.argv else 6)
+    assert len(github.issues) == (2 if "--prometheus" in sys.argv else 6)
     assert all(issue["state"] == "closed" for issue in github.issues)
 
 
+refuse_outside_check()
 if "--github" in sys.argv:
     with_the_real_github()
 else:

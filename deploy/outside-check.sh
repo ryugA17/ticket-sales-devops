@@ -21,6 +21,7 @@ Description=Reports when the monitoring of the ticket sales cluster stops
 [Service]
 ExecStart="$PWD/app/.venv/bin/tickets" outside-check
 Environment="PATH=$PATH"
+${KUBECONFIG:+Environment="KUBECONFIG=$KUBECONFIG"}
 Environment=DATA_DIR=%h/.local/state/ticket-sales
 Environment=GITHUB_REPOSITORY=${GITHUB_REPOSITORY:-ryugA17/ticket-sales-devops}
 Environment=GITHUB_TOKEN_FILE=%E/ticket-sales/github-token

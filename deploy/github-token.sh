@@ -27,7 +27,7 @@ if [[ ${1:-} != cluster ]]; then
 fi
 
 if [[ -s $FILE ]] && kubectl --context kind-tickets get namespace default >/dev/null 2>&1; then
-  kubectl create secret generic github-token --from-file=token=/dev/stdin --dry-run=client -o yaml \
+  kubectl --context kind-tickets create secret generic github-token --from-file=token=/dev/stdin --dry-run=client -o yaml \
     <"$FILE" | kubectl --context kind-tickets apply --server-side --force-conflicts -f - >/dev/null
   echo "The incident bot has the token. It can take a minute to reach the pod."
 fi

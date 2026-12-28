@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import httpx
 import psycopg
 from cluster import Cluster
+from fake_bot import fake_github
 from prometheus import Prometheus, forward, prometheus
 from traffic import Traffic
 
@@ -213,7 +214,11 @@ def run(prom: Prometheus, manager: str, event: int, faults: list[Fault]) -> bool
 
 groups = [group_one, group_two, group_three, group_four]
 chosen = [int(n) for n in sys.argv[1:]] or [1, 2, 3, 4]
-with prometheus() as prom, forward("service/alertmanager-operated", 19093, 9093) as manager:
+with (
+    fake_github(cluster),
+    prometheus() as prom,
+    forward("service/alertmanager-operated", 19093, 9093) as manager,
+):
     passed = [run(prom, manager, *groups[n - 1]()) for n in chosen]
     cluster.check_seats()
     cluster.check_monitoring_pods()

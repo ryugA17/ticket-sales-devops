@@ -198,7 +198,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)",
+     "expr": "count(ALERTS{alertstate=\"firing\", severity!=\"none\"}) or vector(0)",
      "instant": true
     }
    ],
@@ -1259,7 +1259,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max by (alertname) (ALERTS{alertstate=\"firing\"})",
+     "expr": "max by (alertname) (ALERTS{alertstate=\"firing\", severity!=\"none\"})",
      "legendFormat": "{{alertname}}"
     }
    ],

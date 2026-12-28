@@ -46,7 +46,7 @@ alertmanager:
       receiver: incident-bot
       group_by: [alertname]  # one incident for each kind of alert
       group_wait: 5s
-      group_interval: 1m
+      group_interval: 30s  # tickets/incidents.py depends on it, see AWAY
       repeat_interval: 10m
       routes:
         - receiver: incident-bot
@@ -62,7 +62,7 @@ alertmanager:
       - name: incident-bot
         webhook_configs:
           - url: http://incident-bot.default.svc:8000/alerts
-            send_resolved: true
+            send_resolved: false  # the bot asks Prometheus, see close_cleared
     inhibit_rules:
       # Stopped pods send no data. That is one incident, not two.
       # tickets/incidents.py leaves out the same alerts when it reads the history.

@@ -9,7 +9,15 @@ from conftest import wait_until
 from fake_github import REPOSITORY, FakeGitHub
 
 from tickets import incidents
-from tickets.incidents import GitHub, Store, catch_up, outside_check, pushing, receive
+from tickets.incidents import (
+    GitHub,
+    Store,
+    catch_up,
+    close_cleared,
+    outside_check,
+    pushing,
+    receive,
+)
 
 NOW = 1_800_000_000
 
@@ -18,23 +26,18 @@ def iso(at: float) -> str:
     return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
 
 
-def webhook(*alerts, name="OrderBacklog") -> bytes:
-    """What Alertmanager sends. Each alert is (status, started, ended)."""
-    return json.dumps(
+def webhook(*started, name="OrderBacklog") -> bytes:
+    """What Alertmanager sends about the alerts of one name that fire, with their start times."""
+    alerts = [
         {
-            "status": "firing" if any(a[0] == "firing" for a in alerts) else "resolved",
-            "alerts": [
-                {
-                    "status": status,
-                    "labels": {"alertname": name, "severity": "sev2"},
-                    "annotations": {"summary": "Orders are waiting"},
-                    "startsAt": iso(started),
-                    "endsAt": iso(ended) if ended else "0001-01-01T00:00:00Z",
-                }
-                for status, started, ended in alerts
-            ],
+            "status": "firing",
+            "labels": {"alertname": name, "severity": "sev2"},
+            "annotations": {"summary": "Orders are waiting"},
+            "startsAt": iso(at),
         }
-    ).encode()
+        for at in started
+    ]
+    return json.dumps({"status": "firing", "alerts": alerts}).encode()
 
 
 @pytest.fixture
@@ -64,7 +67,7 @@ def bot(store, github, token, monkeypatch):
 
 
 def test_one_issue_for_one_incident(bot, store, github):
-    bot(("firing", NOW, None))
+    bot(NOW)
     wait_until(lambda: github.issues)
     issue = github.issues[0]
     assert issue["title"] == "[SEV2] OrderBacklog"
@@ -74,45 +77,91 @@ def test_one_issue_for_one_incident(bot, store, github):
     assert "docs/runbooks/OrderBacklog.md" in issue["body"]
     assert "http://127.0.0.1:3000/d/" in issue["body"]
 
-    bot(("firing", NOW, None))
+    bot(NOW)
     wait_until(lambda: "| Notifications | 2 |" in issue["body"])
     assert issue["state"] == "open"
 
-    bot(("resolved", NOW, NOW + 95))
+    store.resolved("OrderBacklog", NOW + 95)
     wait_until(lambda: issue["state"] == "closed")
     assert "2027-01-15 08:01:35 UTC" in issue["body"]
     assert "1 min 35 s" in issue["body"]
 
-    bot(("resolved", NOW, NOW + 95))
-    bot(("firing", NOW, None))  # an old message that arrives late
+    store.resolved("OrderBacklog", NOW + 95)
+    bot(NOW)  # an old message that arrives late
     wait_until(lambda: not store.unsent())
     assert len(github.issues) == 1
     assert issue["state"] == "closed"
 
 
-def test_the_same_alert_later_is_a_new_incident(bot, github):
-    bot(("firing", NOW, None))
-    bot(("resolved", NOW, NOW + 60))
-    bot(("firing", NOW + 600, None))
+def test_the_same_alert_later_is_a_new_incident(bot, store, github):
+    bot(NOW)
+    store.resolved("OrderBacklog", NOW + 60)
+    bot(NOW + 600)
     wait_until(lambda: [i["state"] for i in github.issues] == ["closed", "open"])
 
 
-def test_an_incident_lasts_until_every_alert_in_it_has_cleared(bot, store, github):
-    bot(("firing", NOW, None), ("firing", NOW + 10, None))
-    bot(("resolved", NOW, NOW + 60), ("firing", NOW + 10, None))
-    wait_until(lambda: github.issues and not store.unsent())
-    assert github.issues[0]["state"] == "open"
-    bot(("resolved", NOW, NOW + 60), ("resolved", NOW + 10, NOW + 90))
-    wait_until(lambda: github.issues[0]["state"] == "closed")
-    assert "1 min 30 s" in github.issues[0]["body"]
+def prometheus(firing=(), pending=(), beats=()):
+    """The history of OrderBacklog and of the heartbeat, one sample every 15 seconds."""
+    return lambda _query, _start, _end: [
+        ({"alertname": "OrderBacklog", "alertstate": "firing", "severity": "sev2"}, [*firing]),
+        ({"alertname": "OrderBacklog", "alertstate": "pending", "severity": "sev2"}, [*pending]),
+        ({"alertname": "AlwaysFiring", "alertstate": "firing", "severity": "none"}, [*beats]),
+    ]
+
+
+def every_15(start, end):
+    return range(NOW + start, NOW + end, 15)
+
+
+@pytest.mark.parametrize(
+    ("history", "ended"),
+    [
+        # Alertmanager reported the end, or not. Only the history of Prometheus counts.
+        ({"firing": every_15(0, 90), "beats": every_15(0, 300)}, 75),
+        ({"firing": every_15(0, 300), "beats": every_15(0, 300)}, None),
+        # Away for a moment only.
+        ({"firing": [*every_15(0, 90), *every_15(120, 300)], "beats": every_15(0, 300)}, None),
+        ({"firing": every_15(0, 270), "beats": every_15(0, 300)}, None),
+        # Prometheus stops while the alert fires, and is back with the alert, or without it.
+        ({"firing": every_15(0, 90), "beats": every_15(0, 90)}, None),
+        ({"firing": every_15(0, 90), "beats": [*every_15(0, 90), *every_15(900, 930)]}, None),
+        (
+            {
+                "firing": every_15(0, 90),
+                "pending": every_15(900, 1200),
+                "beats": [*every_15(0, 90), *every_15(900, 1200)],
+            },
+            None,
+        ),
+        ({"firing": every_15(0, 90), "beats": [*every_15(0, 90), *every_15(900, 1200)]}, 75),
+        # Gone before Prometheus showed a sample.
+        ({"beats": every_15(0, 300)}, 0),
+        ({}, None),
+    ],
+)
+def test_only_prometheus_ends_an_incident(store, history, ended):
+    receive(store, webhook(NOW))
+    close_cleared(store, prometheus(**history), now=NOW + 300)
+    [incident] = store.unsent()
+    assert incident.ended == (None if ended is None else pytest.approx(NOW + ended, abs=1))
+    receive(store, webhook(NOW))  # the same message again, late
+    assert len(store.unsent()) == 1
+
+
+def test_an_alert_that_came_back_while_the_bot_was_down_is_a_second_incident(store):
+    receive(store, webhook(NOW))
+    firing = [*every_15(0, 90), *every_15(600, 900)]
+    close_cleared(store, prometheus(firing, beats=every_15(0, 900)), now=NOW + 900)
+    first, second = store.unsent()
+    assert (first.ended, second.started, second.ended) == (NOW + 75, NOW + 600, None)
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 500, 503])
 def test_github_down_for_the_whole_incident_loses_nothing(bot, store, github, status):
     github.fail_with = status
-    bot(("firing", NOW, None))
-    bot(("resolved", NOW, NOW + 60))
-    bot(("firing", NOW, None), name="ApiDown")
+    bot(NOW)
+    store.resolved("OrderBacklog", NOW + 60)
+    bot(NOW, name="ApiDown")
     wait_until(lambda: len(github.requests) >= 4)
     assert not github.issues
     github.fail_with = None
@@ -125,9 +174,19 @@ def test_github_down_for_the_whole_incident_loses_nothing(bot, store, github, st
 
 def test_a_lost_reply_does_not_open_a_second_issue(bot, store, github):
     github.lose_next_reply = True
-    bot(("firing", NOW, None))
+    bot(NOW)
     wait_until(lambda: github.issues and not store.unsent())
     assert len(github.issues) == 1
+
+
+def test_an_issue_that_someone_deleted_does_not_hold_up_others(bot, store, github):
+    bot(NOW)
+    wait_until(lambda: github.issues and not store.unsent())
+    github.deleted.add(1)
+    bot(NOW)
+    wait_until(lambda: not store.unsent())
+    bot(NOW, name="ApiDown")
+    wait_until(lambda: len(github.issues) == 2 and not store.unsent())
 
 
 def test_a_restart_keeps_what_was_not_sent(tmp_path, github, token, monkeypatch):
@@ -136,13 +195,13 @@ def test_a_restart_keeps_what_was_not_sent(tmp_path, github, token, monkeypatch)
     client = GitHub(github.url, REPOSITORY, token)
     github.fail_with = 503
     with pushing(Store(file), client, threading.Event()):
-        receive(Store(file), webhook(("firing", NOW, None)))
+        receive(Store(file), webhook(NOW))
         wait_until(lambda: github.requests)
     github.fail_with = None
     with pushing(Store(file), client, threading.Event()):
         wait_until(lambda: github.issues)
     with pushing(Store(file), client, threading.Event()):
-        receive(Store(file), webhook(("resolved", NOW, NOW + 60)))
+        Store(file).resolved("OrderBacklog", NOW + 60)
         wait_until(lambda: github.issues[0]["state"] == "closed")
     assert len(github.issues) == 1
 
@@ -155,7 +214,7 @@ def test_two_bots_during_a_rollout_open_one_issue(tmp_path, github, token, monke
     github.delay = 0.02  # long enough for two bots to look for an issue before either opens it
     with pushing(new, client, threading.Event()), pushing(old, client, threading.Event()):
         for n in range(20):
-            receive(old if n % 2 else new, webhook(("firing", NOW, None), name=f"Alert{n}"))
+            receive(old if n % 2 else new, webhook(NOW, name=f"Alert{n}"))
         wait_until(lambda: not old.unsent())
     assert len(github.issues) == 20
 
@@ -166,14 +225,14 @@ def test_the_token_is_never_logged(store, github, token, caplog, monkeypatch, co
     caplog.set_level(logging.DEBUG)
     token.write_text(content)
     with pushing(store, GitHub(github.url, REPOSITORY, token), threading.Event()):
-        receive(store, webhook(("firing", NOW, None)))
+        receive(store, webhook(NOW))
         wait_until(lambda: caplog.records)
     assert "secret-token" not in caplog.text
     assert store.unsent()
 
 
 def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
-    def history(start, end):
+    def history(_query, start, end):
         """Every 15 seconds: one alert that came and went, and two that the bot knows."""
         return [
             ({"alertname": "ApiDown", "severity": "sev1"}, range(NOW + 100, NOW + 161, 15)),
@@ -182,8 +241,8 @@ def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
         ]
 
     store.checked_until(NOW - 10)
-    receive(store, webhook(("firing", NOW, None)))
-    receive(store, webhook(("resolved", NOW, NOW + 60)))
+    receive(store, webhook(NOW))
+    store.resolved("OrderBacklog", NOW + 60)
     for _ in range(2):
         catch_up(store, history, now=NOW + 1000)
     found = {(i.alert, i.severity, i.started, i.ended) for i in store.unsent()}
@@ -192,20 +251,20 @@ def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
     assert {i[0] for i in found} == {"ApiDown", "OrderBacklog"}
     assert len(found) == len(store.unsent()) == 2
 
-    receive(store, webhook(("firing", NOW + 100, None), name="ApiDown"))  # a late retry
+    receive(store, webhook(NOW + 100, name="ApiDown"))  # a late retry
     assert len(store.unsent()) == 2
 
 
 def test_a_missed_alert_soon_after_a_known_one_is_its_own_incident(store):
-    receive(store, webhook(("firing", NOW, None), name="ApiDown"))
-    receive(store, webhook(("resolved", NOW, NOW + 60), name="ApiDown"))
+    receive(store, webhook(NOW, name="ApiDown"))
+    store.resolved("ApiDown", NOW + 60)
     labels = {"alertname": "ApiDown", "severity": "sev1"}
     # This part of the history begins with one sample just after the end of the first alert.
     store.checked_until(NOW + 65)
-    catch_up(store, lambda *_: [(labels, [NOW + 70, NOW + 110])], now=NOW + 1000)
+    catch_up(store, lambda *_: [(labels, [NOW + 70, NOW + 130])], now=NOW + 1000)
     assert [(int(i.started), int(i.ended)) for i in store.unsent()] == [
         (NOW, NOW + 60),
-        (NOW + 110, NOW + 110),
+        (NOW + 130, NOW + 130),
     ]
 
 
@@ -272,7 +331,7 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     folder = tmp_path / "data"
     folder.mkdir()
     _process, url = start("incident-bot", DATA_DIR=str(folder), GITHUB_REPOSITORY=REPOSITORY)
-    assert httpx.post(f"{url}/alerts", content=webhook(("firing", NOW, None))).status_code == 200
+    assert httpx.post(f"{url}/alerts", content=webhook(NOW)).status_code == 200
     assert httpx.post(f"{url}/alerts", content=b"broken").status_code == 500
     assert httpx.get(f"{url}/heartbeat").status_code == 500  # none yet
     beat = json.dumps({"alerts": [{"labels": {"alertname": "AlwaysFiring"},
@@ -281,6 +340,6 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     assert httpx.get(f"{url}/heartbeat").text == str(NOW)
     (folder / "me_shop.db").unlink()
     folder.chmod(0o500)
-    late = webhook(("firing", NOW, None), name="ApiDown")
+    late = webhook(NOW, name="ApiDown")
     assert httpx.post(f"{url}/alerts", content=late).status_code == 500
     folder.chmod(0o700)

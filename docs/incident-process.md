@@ -28,10 +28,11 @@ Prometheus -> Alertmanager -> incident bot -> GitHub issue
                     outside check on the laptop -> GitHub issue
 ```
 
-- **One issue for each incident.** An incident is one kind of alert, from its start until every alert of that kind has cleared. Repeated alerts update the issue. If the alert comes back later, that is a new incident.
+- **One issue for each incident.** An incident is one kind of alert, from its start until every alert of that kind has cleared. Repeated alerts update the issue. If the alert comes back later, that is a new incident. An alert that is away for less than a minute has not cleared.
 - **One fault can raise two kinds of alert.** They get two issues. The exception is MonitoringDataMissing for the API or the workers. It is held back while ApiDown or OrderBacklog explains it.
+- **Prometheus decides when an incident is over.** The bot asks it every 15 seconds. While Prometheus is down, incidents stay open. A message from Alertmanager is not enough, because Alertmanager also reports the end of an alert when Prometheus stops.
 - **If GitHub is down**, the bot keeps the incidents in a file on its own volume and tries again, at least once a minute. An issue is also written for an incident that is already over.
-- **If the bot is down**, Alertmanager tries again. It gives up on an alert that ends before it was delivered, so the bot also reads the history of Prometheus when it starts and every minute. Prometheus keeps 2 days, and the bot reads at most one.
+- **If the bot is down**, Alertmanager tries again. It gives up on an alert that ends before it was delivered, so the bot also reads the history of Prometheus when it starts and every 15 seconds. Prometheus keeps 2 days, and the bot reads at most one.
 - **If Prometheus, Alertmanager, the bot or the cluster is down**, the outside check opens the issue MonitoringDown after about 3 minutes.
 
 ## What this cannot detect
@@ -39,6 +40,12 @@ Prometheus -> Alertmanager -> incident bot -> GitHub issue
 - **The laptop being off or asleep.** The cluster and the outside check both run on it, so nothing is left to send an alert. An outside service would be needed for that.
 - **GitHub being down for good, or a token that has expired.** The incidents wait, and the bot writes the error to its log. No one is told. Fine-grained tokens have an end date, so note it.
 - **An alert that starts and ends while the volume of the bot is lost.**
+
+If you delete an issue on GitHub, the bot leaves it deleted.
+
+## Tests
+
+`make alerts` and `make incidents` cause real faults, so they send the bot to a fake GitHub while they run. They open no real issue. `make incidents` refuses to start while the outside check runs. Other tests that stop part of the system for longer, such as a drill, do open issues.
 
 ## Set up
 

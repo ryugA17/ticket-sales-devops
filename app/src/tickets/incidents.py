@@ -40,6 +40,9 @@ unless (
 )
 """
 HISTORY_STEP = 15
+# An alert that is away for longer has cleared. Alertmanager looks at each group every 30 seconds,
+# so it reports an alert that comes back after this time.
+AWAY = 45
 RETRY_SECONDS = 2.0
 RETRY_LIMIT = 60
 RUNBOOKS = "https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks"
@@ -107,8 +110,8 @@ class Store:
             db.execute(
                 "INSERT INTO incidents (alert, severity, summary, started) SELECT ?, ?, ?, ?"
                 " WHERE NOT ? AND NOT EXISTS"
-                " (SELECT 1 FROM incidents WHERE alert = ? AND ended > ?)",
-                (alert, severity, summary, started, repeated, alert, started),
+                " (SELECT 1 FROM incidents WHERE alert = ? AND (ended > ? OR started = ?))",
+                (alert, severity, summary, started, repeated, alert, started, started),
             )
 
     def resolved(self, alert: str, ended: float) -> None:
@@ -119,10 +122,10 @@ class Store:
                 (ended, alert),
             )
 
-    def is_open(self, alert: str) -> bool:
+    def open(self) -> dict[str, float]:
+        """The start of each incident that is not over."""
         with self._transaction() as db:
-            query = "SELECT 1 FROM incidents WHERE alert = ? AND ended IS NULL"
-            return db.execute(query, (alert,)).fetchone() is not None
+            return dict(db.execute("SELECT alert, started FROM incidents WHERE ended IS NULL"))
 
     def missed(self, alert: str, severity: str, started: float, ended: float) -> None:
         """Add an incident that is over, unless a known one overlaps it.
@@ -283,6 +286,10 @@ def _push_one(store: Store, github: GitHub, incident: Incident) -> bool:
     try:
         issue = github.write(incident)
     except Exception as error:
+        if incident.issue and getattr(error, "code", None) == 410:
+            log.warning("issue %s was deleted, so it stays that way", incident.issue)
+            store.sent(incident, incident.issue)
+            return True
         # Only the kind of error. The message of some errors repeats the header with the token.
         code = f" {error.code}" if isinstance(error, urllib.error.HTTPError) else ""
         log.error("GitHub, %s: %s%s, will retry", incident.alert, type(error).__name__, code)
@@ -294,26 +301,55 @@ def _push_one(store: Store, github: GitHub, incident: Incident) -> bool:
 
 
 def receive(store: Store, body: bytes) -> None:
-    """Save one Alertmanager webhook. It holds all alerts with the same name."""
+    """Save one Alertmanager webhook. It holds the firing alerts with one name."""
     alerts = json.loads(body)["alerts"]
     name = alerts[0]["labels"]["alertname"]
-    firing = [alert for alert in alerts if alert["status"] == "firing"]
-    if firing:
-        store.firing(
-            name,
-            firing[0]["labels"]["severity"],
-            "\n".join(sorted({alert["annotations"].get("summary", name) for alert in firing})),
-            min(_seconds(alert["startsAt"]) for alert in firing),
-        )
-    else:
-        store.resolved(name, max(_seconds(alert["endsAt"]) for alert in alerts))
+    store.firing(
+        name,
+        alerts[0]["labels"]["severity"],
+        "\n".join(sorted({alert["annotations"].get("summary", name) for alert in alerts})),
+        min(_seconds(alert["startsAt"]) for alert in alerts),
+    )
 
 
 def _seconds(time_text: str) -> float:
     return datetime.fromisoformat(time_text).timestamp()
 
 
-History = Callable[[float, float], Iterable[tuple[dict[str, str], Iterable[float]]]]
+# From a query, a start and an end to the labels and the sample times of each series.
+History = Callable[[str, float, float], Iterable[tuple[dict[str, str], Iterable[float]]]]
+
+
+def close_cleared(store: Store, history: History, now: float) -> None:
+    """End the incidents whose alert has cleared in Prometheus.
+
+    Alertmanager cannot tell. It also reports an end when Prometheus stops, and it reports none
+    for an alert that it holds back, or after it lost its memory.
+    """
+    for alert, started in store.open().items():
+        times: defaultdict[str, set[float]] = defaultdict(set)
+        severity = ""
+        # Ends exactly now. The pending state counts too: after a restart of Prometheus an alert
+        # that never cleared is pending again.
+        start = now - min((now - started) // HISTORY_STEP, 5_760) * HISTORY_STEP
+        query = f'ALERTS{{alertname=~"{alert}|{ALWAYS_FIRING}"}}'
+        for labels, seen in history(query, start, now):
+            if labels["alertname"] == ALWAYS_FIRING:
+                times["beats"].update(seen)
+            else:
+                severity = labels["severity"]
+                times[labels["alertstate"]].update(seen)
+        there = times["firing"] | times["pending"]
+        last, away = started, 0
+        for at in sorted(there | times["beats"]):
+            # Without a heartbeat Prometheus was down, and that says nothing about the alert.
+            last, away = (at, 0) if at in there else (last, away + HISTORY_STEP)
+            if away > AWAY:
+                store.resolved(alert, last)
+                again = min((at for at in times["firing"] if at > last), default=None)
+                if again:
+                    store.firing(alert, severity, "It came back", again)
+                break
 
 
 def catch_up(store: Store, history: History, now: float) -> None:
@@ -327,7 +363,7 @@ def catch_up(store: Store, history: History, now: float) -> None:
         return
     start = max(start, now - 86_400)  # Prometheus returns at most 11,000 points
     times: defaultdict[tuple[str, str], set[float]] = defaultdict(set)
-    for labels, seen in history(start, now):
+    for labels, seen in history(HISTORY, start, now):
         times[labels["alertname"], labels["severity"]].update(seen)
     # A recent alert may still be on its way from Alertmanager.
     settled = now - 120
@@ -335,7 +371,7 @@ def catch_up(store: Store, history: History, now: float) -> None:
     for (alert, severity), seen in times.items():
         first = last = min(seen)
         for at in [*sorted(seen), float("inf")]:
-            if at - last > 2 * HISTORY_STEP:
+            if at - last > AWAY:
                 if last < settled:
                     store.missed(alert, severity, first, last)
                 else:
@@ -346,9 +382,9 @@ def catch_up(store: Store, history: History, now: float) -> None:
 
 
 def prometheus_history(url: str) -> History:
-    def read(start: float, end: float) -> list[tuple[dict[str, str], list[float]]]:
+    def read(query: str, start: float, end: float) -> list[tuple[dict[str, str], list[float]]]:
         query = urllib.parse.urlencode(
-            {"query": HISTORY, "start": start, "end": end, "step": HISTORY_STEP}
+            {"query": query, "start": start, "end": end, "step": HISTORY_STEP}
         )
         with urllib.request.urlopen(f"{url}/api/v1/query_range?{query}", timeout=20) as reply:  # noqa: S310
             result = json.load(reply)["data"]["result"]
@@ -375,14 +411,15 @@ def run_bot(stopping: threading.Event) -> None:
         pushing(store, _github(), stopping),
         serving(int(env.get("PORT", "8000")), routes, {"/alerts": alerts}),
     ):
-        while url := env.get("PROMETHEUS_URL"):
+        while True:
             try:
-                catch_up(store, prometheus_history(url), time.time())
+                history = prometheus_history(env["PROMETHEUS_URL"])
+                close_cleared(store, history, time.time())
+                catch_up(store, history, time.time())
             except (OSError, ValueError, KeyError, sqlite3.Error) as error:
                 log.warning("cannot read the history of Prometheus: %s", error)
-            if stopping.wait(60):
+            if stopping.wait(HISTORY_STEP):
                 return
-        stopping.wait()
 
 
 def _github() -> GitHub:
@@ -418,7 +455,7 @@ def outside_check(
         previous = now
         if now - newest < limit:
             store.resolved(name, newest)
-        elif now > patience and not store.is_open(name):
+        elif now > patience and name not in store.open():
             summary = "No heartbeat from Prometheus, Alertmanager and the incident bot"
             store.firing(name, "sev2", summary, newest or now)
         if stopping.wait(every):

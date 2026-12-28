@@ -16,6 +16,7 @@ class FakeGitHub:
         self.requests: list[tuple[str, str]] = []
         self.fail_with: int | None = None
         self.lose_next_reply = False
+        self.deleted: set[int] = set()
         self.delay = 0.0
         self._token = token
         self._repository = repository
@@ -63,6 +64,8 @@ class FakeGitHub:
                     fake.issues.append({"number": len(fake.issues) + 1, "state": "open"} | sent)
                     return 201, fake.issues[-1]
                 number = path.removeprefix(issues + "/")
+                if number.isdigit() and int(number) in fake.deleted:
+                    return 410, {"message": "This issue was deleted"}
                 if self.command == "PATCH" and number.isdigit():
                     fake.issues[int(number) - 1] |= sent
                     return 200, fake.issues[int(number) - 1]
