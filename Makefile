@@ -1,4 +1,4 @@
-.PHONY: sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
+.PHONY: planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
@@ -60,8 +60,20 @@ capacity:        ## Raise the load until a target is missed, about 35 minutes. N
 sell-out:        ## Sell 8,000 seats while 20% of payments fail. Needs make up, deletes its orders
 	cd app && uv run --group load python -u checks/capacity.py hot 1500 --seats 8000 --failing 0.2
 
+prepare-sale:    ## Run 6 API pods from now on. Use it a few minutes before a planned sale
+	./deploy/api-minimum.sh 6
+
+end-sale:        ## Go back to at least 2 API pods after a planned sale
+	./deploy/api-minimum.sh 2
+
+lock-time:       ## How long an order holds its event's row. Needs make up, deletes its orders
+	cd app && uv run --group load python -u checks/lock_time.py 3000 4000
+
 autoscale:       ## Jump to 4,000 users, watch API pods grow and shrink. Needs make up, deletes its orders
 	cd app && uv run --group load python -u checks/autoscale.py
+
+planned-sale:    ## The same jump after make prepare-sale. Must meet every target
+	cd app && uv run --group load python -u checks/autoscale.py --prepared
 
 worker-rate:     ## Orders 1, 2 and 3 workers finish per second. Needs make up, deletes its orders
 	cd app && uv run python -u checks/worker_rate.py

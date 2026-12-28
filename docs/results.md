@@ -157,13 +157,13 @@ With 6,000 users and 100 events, a one-minute step missed the target with p95 1,
 | 100 events | 5,000 | 370, 480, 380 ms | 380 ms | 783 |
 | One hot event | 3,000 | 63, 67, 65 ms | 65 ms | 497 |
 
-5,000 users is close to the limit of 500 ms. An earlier 5-minute run that started with 2 pods, and with the slower first scaling threshold, missed it with p95 1,400 ms. These runs started after one minute at a lower load.
+5,000 users is close to the limit of 500 ms, and later runs of the same code on a busier laptop missed it. See the next section. An earlier 5-minute run that started with 2 pods, and with the slower first scaling threshold, missed it with p95 1,400 ms. These runs started after one minute at a lower load.
 
 **What limits it**
 
 - **Before: the API pods.** One pod is one Python process, which uses about one core and no more, although its limit is 2. Both pods sat at 1.0 to 1.1 cores while Postgres used 0.7 of its 4. Adding pods moved the limit, which confirms it.
 - **After, 100 events: still the API pods**, now six of them at 1.1 cores. More pods need more database connections. The limit of 100 is used up by the worst case.
-- **After, one hot event: the event's row.** The API pods are half idle, while 17 sessions queue for the same row. More load makes it worse: 369 orders/s at 4,000 users, against 496 at 3,000. This is not fixed in PR4.
+- **After, one hot event: the event's row.** The API pods are half idle, while 17 sessions queue for the same row. More load makes it worse: 369 orders/s at 4,000 users, against 496 at 3,000. This is not fixed in PR4. The next section fixes it.
 - **Not Locust.** Its busiest process used 25% of one core. **Not the laptop.** CPU was at most 62% busy, and at least 4.7 GB of memory was available. The test stops below 2 GB.
 
 **Workers use a fixed count.** They mostly wait for payments, so their CPU does not show a backlog. One 10-second sample each: 1 worker finishes 276 orders/s, 2 finish 563, 3 finish 853. Six API pods accept 785, so the count is 3. Two workers fell behind at 650 orders/s in an earlier run, with up to 3,528 orders pending.
@@ -215,3 +215,101 @@ The one-minute steps that missed the target raised no alert. The alert needs mor
 - One run reported 0 lost orders although Locust's own counts were missing. Its result was thrown away. Missing counts now stop the test.
 
 **Known limits.** Everything shares one machine, so these numbers are not a forecast for a real cluster. `make up` keeps the pod count when it switches autoscaling on. A plain `helm upgrade` that does so drops the API to one pod for a moment. The seat check reads every order. It took 233 ms at about 490,000 orders, and it stops working at 5 seconds, so it needs an index or an archive before the table grows about 20 times, if its time grows with the table.
+
+## Hot event row, 28 December 2026
+
+**Headline: 4,000 users at once, 663 orders per second, p95 42 ms, for one hot event and for 100 events alike.** This is the median of three 5-minute runs each on the final code, with the browsers closed. No request failed and no order was lost.
+
+| 4,000 users | p95 of each run | Median p95 | p99 of each run | Orders/s | Failed requests | Lost orders | Memory swapped |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One hot event | 42, 40, 43 ms | 42 ms | 67, 65, 68 ms | 663 | 0 of 1,795,431 | 0 | 5, 2, 1 MB |
+| 100 events | 41, 43, 42 ms | 42 ms | 66, 69, 67 ms | 662 to 663 | 0 of 1,794,956 | 0 | 1, 21, 0 MB |
+
+**5,000 users is not dependable.** It sometimes passes and sometimes misses, for the same code. The details are below.
+
+Same laptop, same method and same targets as PR4. This change removes the drop in sales when too many buyers want one event.
+
+**How long an order holds the event's row.** Postgres logged 2% of the transactions during one-minute steps. Run it with `make lock-time`.
+
+| Mean time per order | Before, 3,000 users | Before, 4,000 users | After, 3,000 users | After, 4,000 users |
+| --- | --- | --- | --- | --- |
+| Wait for the row, and seat `UPDATE` | 7.01 ms | 16.81 ms | | |
+| Row held, from the end of `UPDATE` to the end of `COMMIT` | 1.50 ms | 1.27 ms | | |
+| Of that, Postgres waits for the API to send `COMMIT` | 1.17 ms | 0.94 ms | none | none |
+| Of that, `COMMIT` writes to disk | 0.41 ms | 0.42 ms | | |
+| Wait for the row, `UPDATE` and `COMMIT` together | 8.51 ms | 18.08 ms | 0.66 ms | 0.85 ms |
+| Orders sampled | 699 | 891 | 697 | 932 |
+
+After the change Postgres logs one time for both statements, so the parts are not known. The row is held for less than that time. Before, the parts add up to a little more than the whole, because the log's clock has steps of 1 ms.
+
+**The cause.** The seat update was already the last work of the order. The row then stayed locked while Postgres answered, the API read the answer, and the API sent `COMMIT`. That took more than twice as long as the write to disk.
+
+**The fix.** The API sends the seat update and `COMMIT` in one message. It cannot look at the result of the update first, so the constraint `never_oversold` now stops the last seat from being sold twice. If it fails, Postgres undoes the order as well, and the buyer gets a 409. A sold out event is normally noticed before the update, without waiting for the row. The worker returns the seat of a declined payment in the same way.
+
+**One hot event, before and after.** 5 minutes per step, one run each. No request failed, no order was lost and nothing sold out in any of them.
+
+| Users | | Result | p50 | p95 | p99 | Orders/s | Lock waits | Postgres cores | Cores per API pod |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3,000 | before, median of 3 runs | pass | 12 | 65 ms | 99 | 497 | 3.5 | 1.63 | 0.59 to 0.70 |
+| 3,000 | after | pass | 8 | 47 ms | 67 | 497 | 0 | 1.03 | 0.59 to 0.66 |
+| 4,000 | before | missed | 1,600 | 4,200 ms | 5,700 | 367 | 14.4 | 3.59 | 0.40 to 0.45 |
+| 4,000 | after | pass | 9 | 39 ms | 66 | 663 | 0.1 | 1.33 | 0.69 to 0.85 |
+| 5,000 | before | missed | 2,400 | 4,400 ms | 5,900 | 380 | 17.4 | 3.44 | 0.45 to 0.52 |
+| 5,000 | after | pass | 100 | 360 ms | 560 | 787 | 0.2 | 2.10 | 0.91 to 1.11 |
+
+Sales now rise with the load instead of dropping. At 5,000 users the API pods are the limit, at up to 1.1 cores each, as with 100 events. That pass is one run at the edge. 4,000 users is the load to rely on.
+
+The table shows the code before two last safety fixes, which are described under "Order safety". The headline runs include them.
+
+**No limit on waiting requests.** It was planned only if sales still dropped under overload. They do not up to 5,000 users, and fewer than one session waits for the row. More than 5,000 users on one event was not tested.
+
+**A planned sale.** `make prepare-sale` runs 6 API pods from then on, and `make end-sale` goes back to at least 2. The command waits until the pods are ready, and refuses more pods than Postgres has connections for. Each jump goes from 0 to 4,000 users in 20 seconds on 100 events and lasts 150 seconds, three runs each, taken in turn.
+
+| | p95 of each run | Median p95 | Orders/s | HighLatency fired | Failed requests, lost orders |
+| --- | --- | --- | --- | --- | --- |
+| `make autoscale`, starts with 2 pods | 1,500, 1,200, 2,400 ms | 1,500 ms | 486 to 589 | every run | 0, 0 |
+| `make planned-sale`, starts with 6 pods | 150, 41, 51 ms | 51 ms | 656 to 663 | never | 0, 0 |
+
+The PR4 jump had p95 880 ms in its one run. Another run of the same code gave 1,400 ms, so one run says little here. The next `make up` also goes back to 2 pods, so it must not run between `make prepare-sale` and the sale.
+
+**Selling out**, with 1,500 users, 8,000 seats and 20% of payments declined: 21,376 orders sent, 9,976 accepted, 11,395 sold out, 0 failed requests, 0 lost orders. Payments paid 8,000, declined 1,976. Those 1,976 seats were sold again. Final count: confirmed 8,000, pending 0, reserved 8,000, capacity 8,000.
+
+**100 events at 5,000 users is not a dependable pass.** This change does not touch that limit, but the check gave p95 850, 700 and 320 ms in three 5-minute runs, against 370, 480 and 380 ms in PR4. So the old and the new code ran in turns, 180 seconds each with 6 pods, in the order shown by the run numbers.
+
+| | p95, with the run number | Passed |
+| --- | --- | --- |
+| Old code | 1,500 (1), 720 (4), 630 (5), 1,000 ms (8) | 0 of 4 |
+| New code | 1,400 (2), 1,400 (3), 320 (6), 390 ms (7) | 2 of 4 |
+
+The old code missed as well, so this change is not the cause. A browser was open and the laptop was swapping memory during these runs. That is the likely cause, but it was not tested on its own. No request failed and no order was lost. 4,000 users passed in PR4 with p95 43 ms and has room to spare.
+
+**Order safety.** Tests that break the seat update on purpose found two gaps in this change before it was merged. Both are fixed.
+
+| Case | Result |
+| --- | --- |
+| The seat update changes no row | Was committed without a seat. Now the order is undone, and the reply is a 500 |
+| Another constraint fails | Was reported as sold out. Now a 500. Only `never_oversold` gives a 409 |
+| Another database error | Never a 409. The reply is a 500, or a 503 if the database is unavailable |
+| After any failed update | The same connection goes back to the pool with no open transaction, and takes the next order |
+| The connection drops during `COMMIT`, after Postgres committed | The buyer gets a 503. A retry with the same key returns the one original order |
+| The connection drops before `COMMIT` arrives | The buyer gets a 503, nothing is stored, and a retry creates one order |
+
+**The planned sale test cleans up after itself.** A review found that `make planned-sale` left 6 pods running when its load test failed, and could pass without checking that the pods go away. Now `make end-sale` always runs, and the test refuses to start during a prepared sale. On the cluster, stopping the test in the middle of the load set the minimum back to 2 at once, and 2 pods were left after 141 seconds.
+
+**MonitoringDataMissing during the combined outage is correct.** The alert test stops every API pod and every worker together, and this alert fired as well. Prometheus recorded it with the source `worker`. With no worker running there is no worker data, so it should fire. OrderBacklog or ApiDown shows the cause.
+
+**Checks run again on the final code**
+
+- 82 tests pass. Five deliberate breaks of the order rules each made a test fail. Removing the early look at a sold out event does not, because it only saves waiting. The constraint still refuses the order.
+- Sell-out with 20% of payments declined: 21,366 orders sent, 9,946 accepted, 11,420 sold out, 0 failed requests, 0 lost orders. Payments declined 1,946, and those seats were sold again. Final count: confirmed 8,000, pending 0, reserved 8,000, capacity 8,000.
+- `make planned-sale`: p95 45 ms, 0 failed requests, 0 lost orders, and 2 pods at the end.
+- 200 buyers for 100 tickets: 100 orders, 100 sold out, 0 failed.
+- A worker killed during 8 payments: all 8 were confirmed on the second attempt, with one payment each.
+- Deleting a pod, a deploy, and a deploy with a rollback: 38,592 orders sent, 0 failed requests, 0 lost orders.
+- Five rollbacks with client retries off: 50,236 orders sent, 0 failed requests, 0 lost orders.
+- Before the two safety fixes: every alert fired for its real fault and cleared, a normal run raised no alert, and median p95 with 20 users was 22.7 ms with one API pod and 18.3 ms with two.
+
+**Mistakes found on the way**
+
+- The first version used the driver's pipeline and passed every test, but a trace of the messages showed that it still waited before `COMMIT`. The test that reads this trace was added then, and failed on that version.
+- The second version fixed that, but its pipeline used about a third more of the API's CPU per order in a small benchmark, 0.35 ms against 0.26 ms. The API's CPU is the next limit, so the pipeline was dropped. The final version uses no more than the old code.

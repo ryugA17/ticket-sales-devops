@@ -1,12 +1,15 @@
 """The order rules. Every change to a seat count happens here."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
 from uuid import UUID
 
 from psycopg import Connection
-from psycopg.errors import ForeignKeyViolation
+from psycopg.errors import CheckViolation, ForeignKeyViolation
+from psycopg.pq import TransactionStatus
 from psycopg.rows import class_row
 
 Status = Literal["pending", "confirmed", "failed"]
@@ -41,40 +44,67 @@ class SeatMismatch:
     active: int
 
 
+@contextmanager
+def _transaction(conn: Connection) -> Iterator[None]:
+    """The block sends COMMIT itself. Without one, everything is undone."""
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if conn.info.transaction_status != TransactionStatus.IDLE:
+            conn.rollback()
+
+
+def _change_reserved_and_commit(conn: Connection, event_id: int, change: int) -> None:
+    """Every order of one event needs the row of that event, so it is locked only for this.
+
+    Both statements go to Postgres in one message, so the row is not locked while the API reads
+    an answer. If the first statement fails, Postgres skips the COMMIT. It fails with a division
+    by zero if the UPDATE changes no row. One message with two statements cannot have parameters.
+    The format :d accepts nothing but whole numbers.
+    """
+    conn.execute(
+        f"WITH changed AS (UPDATE events SET reserved = reserved + {change:d}"  # noqa: S608
+        f" WHERE id = {event_id:d} RETURNING id) SELECT 1 / count(*) FROM changed; COMMIT"
+    )
+
+
 def create_order(conn: Connection, event_id: int, user_id: str, key: str) -> tuple[Order, bool]:
     """Return the order for this key, and whether this call created it."""
     try:
-        with conn.transaction(), conn.cursor(row_factory=class_row(Order)) as cur:
+        with _transaction(conn):
             # The key goes in first. A second request with the same key waits here
             # until this transaction ends.
-            order = cur.execute(
+            created = conn.execute(
                 "INSERT INTO orders (event_id, user_id, idempotency_key) VALUES (%s, %s, %s)"
                 " ON CONFLICT (idempotency_key) DO NOTHING"
-                " RETURNING id, event_id, user_id, status, attempts",
+                " RETURNING id, event_id, user_id, status, attempts,"
+                "   (SELECT reserved < capacity FROM events WHERE id = event_id)",
                 (event_id, user_id, key),
             ).fetchone()
-            if order:
-                _reserve_seat(conn, event_id)
-                return order, True
-            existing = cur.execute(
-                "SELECT id, event_id, user_id, status, attempts FROM orders"
-                " WHERE idempotency_key = %s",
-                (key,),
-            ).fetchone()
+            if created:
+                *order, seat_free = created
+                # Most sold out requests end here, without waiting for the row.
+                if seat_free is False:
+                    raise SoldOut
+                # If the last seat has gone since, the constraint never_oversold fails.
+                _change_reserved_and_commit(conn, event_id, 1)
+                return Order(*order), True
+            with conn.cursor(row_factory=class_row(Order)) as cur:
+                existing = cur.execute(
+                    "SELECT id, event_id, user_id, status, attempts FROM orders"
+                    " WHERE idempotency_key = %s",
+                    (key,),
+                ).fetchone()
     except ForeignKeyViolation:
         raise EventNotFound from None
+    except CheckViolation as error:
+        if error.diag.constraint_name != "never_oversold":
+            raise
+        raise SoldOut from None
     if (existing.event_id, existing.user_id) != (event_id, user_id):
         raise KeyReused
     return existing, False
-
-
-def _reserve_seat(conn: Connection, event_id: int) -> None:
-    updated = conn.execute(
-        "UPDATE events SET reserved = reserved + 1 WHERE id = %s AND reserved < capacity",
-        (event_id,),
-    )
-    if updated.rowcount == 0:
-        raise SoldOut
 
 
 def get_order(conn: Connection, order_id: UUID) -> Order | None:
@@ -100,13 +130,15 @@ def claim_next(conn: Connection, claim_seconds: float) -> Order | None:
 
 def finish(conn: Connection, order_id: UUID, status: Literal["confirmed", "failed"]) -> bool:
     """Move a pending order to its final status. Only the first call changes anything."""
-    with conn.transaction():
+    with _transaction(conn):
         row = conn.execute(
             "UPDATE orders SET status = %s WHERE id = %s AND status = 'pending' RETURNING event_id",
             (status, order_id),
         ).fetchone()
         if row and status == "failed":
-            conn.execute("UPDATE events SET reserved = reserved - 1 WHERE id = %s", row)
+            _change_reserved_and_commit(conn, row[0], -1)
+        else:
+            conn.execute("COMMIT")
     return row is not None
 
 

@@ -38,6 +38,7 @@ def other_cluster():
     [
         ["capacity.py", "hot", "10"],
         ["autoscale.py"],
+        ["lock_time.py", "10"],
         ["worker_rate.py"],
         ["alerts.py"],
         ["quiet.py"],

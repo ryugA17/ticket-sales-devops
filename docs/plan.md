@@ -165,7 +165,7 @@ Files: `app/checks/capacity.py`, `app/checks/locustfile.py`, `app/checks/autosca
 - [x] Live: API pods increase under load and return to the minimum afterward. Oversold tickets stay at 0.
 - [x] Perf: report the highest passing step before and after autoscaling, and name what limited each run. Fails if autoscaling lowers the passing step.
 - [x] Record which alerts fired and whether each was correct.
-- [ ] Left open: the row of one hot event limits its sales to about 500 orders per second. The biggest limit, API capacity, was fixed first. The likely fix is a shorter lock or a seat count split over several rows.
+- [x] Hot event row, in its own PR: the seat update and `COMMIT` go in one message, so sales no longer drop with too many buyers. `make prepare-sale` adds API pods before a planned sale. A limit on waiting requests was not needed.
 
 ### PR5. Incident bot and process
 Files: `incident/bot/`, `docs/incident-process.md`, `docs/incidents/TEMPLATE.md`
