@@ -14,7 +14,7 @@ The heartbeat is the alert `AlwaysFiring`. It goes from Prometheus to Alertmanag
 
 1. Delete the pod that has stopped working. Kubernetes starts it again.
 2. If the `infra` node is down, start it with `docker start tickets-worker`.
-3. If the cluster was removed on purpose, run `make outside-check-stop`. `make down` does this by itself.
+3. If the cluster was stopped on purpose, run `make pause` now, and `make resume` later. `make down` ends the check by itself.
 
 ## Roll back
 

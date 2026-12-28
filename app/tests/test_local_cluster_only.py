@@ -43,6 +43,7 @@ def other_cluster():
         ["alerts.py"],
         ["quiet.py"],
         ["incidents.py"],
+        ["laptop.py"],
         ["rollbacks.py"],
         ["cluster_changes.py"],
         ["baseline.py", "--cluster"],

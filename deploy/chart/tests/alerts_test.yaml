@@ -378,3 +378,22 @@ tests:
             exp_annotations:
               summary: "Pod worker-x keeps crashing"
               runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/PodCrashLooping.md
+
+  - interval: 15s
+    input_series:
+      - series: incident_bot_github_rejected{job="incident-bot"}
+        values: "0x7 1x8 0x8"
+    alert_rule_test:
+      - eval_time: 2m45s
+        alertname: GitHubTokenRejected
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: GitHubTokenRejected
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: GitHub rejects the token of the incident bot, so incidents do not become issues
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/GitHubTokenRejected.md
+      - eval_time: 5m
+        alertname: GitHubTokenRejected
+        exp_alerts: []

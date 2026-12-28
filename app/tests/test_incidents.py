@@ -231,6 +231,35 @@ def test_the_token_is_never_logged(store, github, token, caplog, monkeypatch, co
     assert store.unsent()
 
 
+def test_a_rejected_token_is_noticed_without_an_incident(store, github, token, monkeypatch):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(incidents, "TOKEN_CHECK_SECONDS", 0.1)
+    told = []
+    client = GitHub(github.url, REPOSITORY, token, on_rejected=lambda: told.append(1))
+    with pushing(store, client, threading.Event()):
+        wait_until(lambda: github.requests)
+        github.fail_with = 503  # GitHub is down, which says nothing about the token
+        time.sleep(0.5)
+        assert not client.rejected
+        github.fail_with = 401
+        wait_until(lambda: client.rejected)
+        time.sleep(0.5)
+        github.fail_with = 503
+        time.sleep(0.5)
+        assert client.rejected
+        github.fail_with = None
+        wait_until(lambda: not client.rejected)
+    assert told == [1]
+
+
+def test_a_missing_token_is_not_a_rejected_one(store, github, tmp_path, monkeypatch):
+    monkeypatch.setattr(incidents, "TOKEN_CHECK_SECONDS", 0.1)
+    client = GitHub(github.url, REPOSITORY, tmp_path / "none")
+    with pushing(store, client, threading.Event()):
+        time.sleep(0.5)
+    assert not client.rejected
+
+
 def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
     def history(_query, start, end):
         """Every 15 seconds: one alert that came and went, and two that the bot knows."""
@@ -333,6 +362,7 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     _process, url = start("incident-bot", DATA_DIR=str(folder), GITHUB_REPOSITORY=REPOSITORY)
     assert httpx.post(f"{url}/alerts", content=webhook(NOW)).status_code == 200
     assert httpx.post(f"{url}/alerts", content=b"broken").status_code == 500
+    assert httpx.get(f"{url}/metrics").text.endswith("incident_bot_github_rejected 0\n")
     assert httpx.get(f"{url}/heartbeat").status_code == 500  # none yet
     beat = json.dumps({"alerts": [{"labels": {"alertname": "AlwaysFiring"},
                                    "annotations": {"at": str(NOW)}}]})  # fmt: skip

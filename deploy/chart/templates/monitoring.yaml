@@ -41,7 +41,7 @@ spec:
   selector:
     matchLabels: {app.kubernetes.io/name: tickets}
     matchExpressions:
-      - {key: app.kubernetes.io/component, operator: In, values: [api, worker, monitor]}
+      - {key: app.kubernetes.io/component, operator: In, values: [api, worker, monitor, incident-bot]}
   podMetricsEndpoints:
     - port: http
 ---

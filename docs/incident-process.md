@@ -38,8 +38,16 @@ Prometheus -> Alertmanager -> incident bot -> GitHub issue
 ## What this cannot detect
 
 - **The laptop being off or asleep.** The cluster and the outside check both run on it, so nothing is left to send an alert. An outside service would be needed for that.
-- **GitHub being down for good, or a token that has expired.** The incidents wait, and the bot writes the error to its log. No one is told. Fine-grained tokens have an end date, so note it.
+- **GitHub being down for good.** The incidents wait, and only the log of the bot shows it.
 - **An alert that starts and ends while the volume of the bot is lost.**
+
+## When the token stops working
+
+Fine-grained tokens have an end date. The bot and the outside check each test the token every 5 minutes, also when there is no incident. If GitHub rejects it, the alert [GitHubTokenRejected](runbooks/GitHubTokenRejected.md) fires, and the laptop shows a desktop notification. The incidents wait for the new token.
+
+## Stopping the cluster on purpose
+
+Run `make pause`. It stops the outside check first and then the cluster, and it keeps the data. The check also stays off after a restart of the laptop. Run `make resume` to start the cluster. The check starts again once the heartbeat is back. If you stop the cluster or Docker in another way, the check opens an issue after about 3 minutes, as it should.
 
 If you delete an issue on GitHub, the bot leaves it deleted.
 

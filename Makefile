@@ -1,4 +1,4 @@
-.PHONY: github-token outside-check outside-check-stop incidents planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
+.PHONY: pause resume laptop github-token outside-check outside-check-stop incidents planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
@@ -13,6 +13,12 @@ outside-check:   ## Report from this laptop when the cluster's monitoring stops.
 
 outside-check-stop:
 	./deploy/outside-check.sh stop
+
+pause:           ## Stop the cluster on purpose, without an issue. Keeps the data. Also use it before you stop Docker
+	./deploy/outside-check.sh pause
+
+resume:          ## Start the cluster again, and then the outside check if it ran before
+	./deploy/outside-check.sh resume
 
 down:            ## Delete the local cluster with its data, and stop the test database
 	./deploy/outside-check.sh stop
@@ -59,6 +65,9 @@ alerts:          ## Cause a real fault for each alert and time it, about 15 minu
 
 incidents:       ## Alerts to issues with GitHub, the bot and Prometheus down. Uses a fake GitHub. Needs make up
 	cd app && uv run python -u checks/incidents.py
+
+laptop:          ## The outside check as a service: a rejected token, pause and resume. Uses a fake GitHub. Needs make up
+	cd app && uv run python -u checks/laptop.py
 
 quiet:           ## No alert fires during a normal run, a deploy and a rollback. Needs make up
 	cd app && uv run python -u checks/quiet.py

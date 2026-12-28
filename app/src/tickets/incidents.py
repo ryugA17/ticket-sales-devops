@@ -45,6 +45,8 @@ HISTORY_STEP = 15
 AWAY = 45
 RETRY_SECONDS = 2.0
 RETRY_LIMIT = 60
+# An expired token must not wait for the next incident to be noticed.
+TOKEN_CHECK_SECONDS = 300
 RUNBOOKS = "https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks"
 DASHBOARD = "http://127.0.0.1:3000/d/tickets"
 SCHEMA = """
@@ -174,7 +176,15 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, url: str, repository: str, token_file: Path):
+    def __init__(
+        self,
+        url: str,
+        repository: str,
+        token_file: Path,
+        on_rejected: Callable[[], object] = lambda: None,
+    ):
+        self.rejected = False
+        self._on_rejected = on_rejected
         self._issues = f"{url}/repos/{repository}/issues"
         self._token_file = token_file
         self._opener = urllib.request.build_opener(_NoRedirects)
@@ -195,6 +205,22 @@ class GitHub:
         )
         with self._opener.open(request, timeout=10) as reply:
             return json.load(reply)
+
+    def check_token(self) -> None:
+        """Set `rejected`. Only an answer about the token changes it, not an outage."""
+        try:
+            self._call("GET", f"{self._issues}?per_page=1")
+        except urllib.error.HTTPError as error:
+            # 403 and 404 are the answers to a token without access to this repository.
+            if error.code not in (401, 403, 404) or self.rejected:
+                return
+            self.rejected = True
+            log.error("GitHub rejects the token: %s", error.code)
+            self._on_rejected()
+        except Exception as error:
+            log.warning("cannot check the token: %s", type(error).__name__)
+        else:
+            self.rejected = False
 
     def write(self, incident: Incident) -> int:
         """Make the issue match the incident. Doing it twice changes nothing."""
@@ -261,6 +287,7 @@ def pushing(store: Store, github: GitHub, stopping: threading.Event) -> Iterator
                     if done.wait(0.2):
                         return
             failures = 0
+            next_check = 0.0
             while not (done.is_set() or stopping.is_set()):
                 failed = False
                 try:
@@ -269,6 +296,9 @@ def pushing(store: Store, github: GitHub, stopping: threading.Event) -> Iterator
                 except sqlite3.Error as error:
                     log.error("cannot read the incidents: %s", error)
                     failed = True
+                if failed or time.monotonic() >= next_check:
+                    github.check_token()
+                    next_check = time.monotonic() + TOKEN_CHECK_SECONDS
                 failures = failures + 1 if failed else 0
                 delay = min(RETRY_LIMIT, RETRY_SECONDS * 2 ** min(failures, 10)) if failed else 0.5
                 done.wait(delay)
@@ -397,6 +427,7 @@ def run_bot(stopping: threading.Event) -> None:
     env = os.environ
     # One file for each repository, because issue numbers mean nothing in another one.
     store = Store(Path(env["DATA_DIR"], env["GITHUB_REPOSITORY"].replace("/", "_") + ".db"))
+    github = _github()
     last_beat: list[str] = []
 
     def alerts(body: bytes) -> None:
@@ -406,9 +437,16 @@ def run_bot(stopping: threading.Event) -> None:
         else:
             receive(store, body)
 
-    routes = {"/healthz": lambda: b"ok", "/heartbeat": lambda: last_beat[0].encode()}
+    routes = {
+        "/healthz": lambda: b"ok",
+        "/heartbeat": lambda: last_beat[0].encode(),
+        "/metrics": lambda: (
+            b"# TYPE incident_bot_github_rejected gauge\n"
+            b"incident_bot_github_rejected %d\n" % github.rejected
+        ),
+    }
     with (
-        pushing(store, _github(), stopping),
+        pushing(store, github, stopping),
         serving(int(env.get("PORT", "8000")), routes, {"/alerts": alerts}),
     ):
         while True:
@@ -422,11 +460,12 @@ def run_bot(stopping: threading.Event) -> None:
                 return
 
 
-def _github() -> GitHub:
+def _github(on_rejected: Callable[[], object] = lambda: None) -> GitHub:
     return GitHub(
         os.environ.get("GITHUB_API", "https://api.github.com"),
         os.environ["GITHUB_REPOSITORY"],
         Path(os.environ.get("GITHUB_TOKEN_FILE", "/secrets/github/token")),
+        on_rejected,
     )
 
 
@@ -470,9 +509,23 @@ def cluster_heartbeat() -> float:
     return float(reply.stdout)
 
 
+def notify_rejected() -> None:
+    """A desktop notification. It stays until it is closed."""
+    command = [
+        "notify-send", "--urgency=critical", "--app-name=ticket-sales",
+        "GitHub rejects the incident token",
+        "Incidents do not become issues. Create a new token and run: make github-token",
+    ]  # fmt: skip
+    try:
+        subprocess.run(command, check=True, timeout=10)  # noqa: S603
+    except (OSError, subprocess.SubprocessError) as error:
+        log.error("no desktop notification: %s", type(error).__name__)
+
+
 def run_outside_check(stopping: threading.Event) -> None:
     folder = Path(os.environ["DATA_DIR"])
     folder.mkdir(parents=True, exist_ok=True)
-    store = Store(folder / "outside-check.db")
-    with pushing(store, _github(), stopping):
+    repository = os.environ["GITHUB_REPOSITORY"].replace("/", "_")
+    store = Store(folder / f"outside-check-{repository}.db")
+    with pushing(store, _github(notify_rejected), stopping):
         outside_check(store, cluster_heartbeat, stopping)
