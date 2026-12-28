@@ -149,6 +149,46 @@ def test_only_prometheus_ends_an_incident(store, history, ended):
     assert len(store.unsent()) == 1
 
 
+def test_an_alert_that_fires_again_with_its_old_start_time_gets_an_issue(store):
+    """Alertmanager can merge a new alert with an old one, and then sends the old start."""
+    receive(store, webhook(NOW))
+    store.resolved("OrderBacklog", NOW + 60)
+    receive(store, webhook(NOW))
+    assert len(store.unsent()) == 1
+    store.checked_until(NOW + 30)
+    labels = {"alertname": "OrderBacklog", "severity": "sev2"}
+    for now in (300, 315):
+        catch_up(store, lambda *_, n=now: [(labels, every_15(150, n))], now=NOW + now)
+    _first, second = store.unsent()
+    assert (second.started, second.ended, second.notifications) == (NOW + 150, None, 1)
+
+
+def test_a_short_gap_does_not_split_a_long_incident(store):
+    receive(store, webhook(NOW))
+    now = NOW + 4 * 86_400
+
+    def history(_query, start, end, step):
+        times = [end - n * step for n in range(int((end - start) / step) + 1)]
+        name = {"alertstate": "firing", "severity": "sev2"}
+        gap = end - 100 * step  # one sample
+        return [
+            (name | {"alertname": "OrderBacklog"}, [at for at in times if at != gap]),
+            (name | {"alertname": "AlwaysFiring"}, times),
+        ]
+
+    close_cleared(store, history, now)
+    [incident] = store.unsent()
+    assert incident.ended is None
+
+
+def test_an_end_from_another_pod_does_not_close_the_next_incident(store):
+    receive(store, webhook(NOW))
+    store.resolved("OrderBacklog", NOW + 60)
+    receive(store, webhook(NOW + 600))
+    store.resolved("OrderBacklog", NOW + 60)  # the other pod saw the first incident
+    assert [i.ended for i in store.unsent()] == [NOW + 60, None]
+
+
 def test_an_alert_that_came_back_while_the_bot_was_down_is_a_second_incident(store):
     receive(store, webhook(NOW))
     firing = [*every_15(0, 90), *every_15(600, 900)]
@@ -188,6 +228,20 @@ def test_an_issue_that_someone_deleted_does_not_hold_up_others(bot, store, githu
     wait_until(lambda: not store.unsent())
     bot(NOW, name="ApiDown")
     wait_until(lambda: len(github.issues) == 2 and not store.unsent())
+
+
+def test_an_issue_that_github_never_accepts_does_not_hold_up_others(
+    bot, store, github, monkeypatch
+):
+    bot(NOW)
+    wait_until(lambda: github.issues and not store.unsent())
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 30)
+    github.moved.add(1)
+    bot(NOW)
+    wait_until(lambda: ("PATCH", f"/repos/{REPOSITORY}/issues/1") in github.requests)
+    time.sleep(0.7)
+    bot(NOW, name="ApiDown")
+    wait_until(lambda: len(github.issues) == 2, seconds=3)
 
 
 def test_a_restart_keeps_what_was_not_sent(tmp_path, github, token, monkeypatch):
@@ -273,6 +327,13 @@ def test_a_token_that_can_only_read_is_rejected_until_a_write_works(
 @pytest.mark.parametrize("header", [{"Retry-After": "60"}, {"X-RateLimit-Remaining": "0"}])
 def test_a_rate_limit_is_not_a_rejected_token(github, token, header):
     github.fail_with, github.headers = 403, header
+    client = GitHub(github.url, REPOSITORY, token)
+    client.check_token()
+    assert not client.rejected
+
+
+def test_a_rate_limit_without_a_header_is_not_a_rejected_token(github, token):
+    github.fail_with, github.message = 403, "You have exceeded a secondary rate limit"
     client = GitHub(github.url, REPOSITORY, token)
     client.check_token()
     assert not client.rejected
@@ -438,6 +499,8 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     beat = json.dumps({"alerts": [{"labels": {"alertname": "AlwaysFiring"},
                                    "annotations": {"at": str(NOW)}}]})  # fmt: skip
     assert httpx.post(f"{url}/alerts", content=beat).status_code == 200
+    evil = beat.replace(str(NOW), "x[$(id)]")
+    assert httpx.post(f"{url}/alerts", content=evil).status_code == 500
     assert httpx.get(f"{url}/heartbeat").text == str(NOW)
     (folder / "me_shop.db").unlink()
     folder.chmod(0o500)

@@ -19,6 +19,8 @@ from stack import ROOT
 
 SCRIPT = ROOT / "deploy" / "outside-check.sh"
 UNIT = "ticket-sales-outside-check"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+UNIT_FILE = CONFIG / "systemd" / "user" / f"{UNIT}.service"
 cluster = Cluster()
 
 
@@ -89,6 +91,8 @@ def pause_and_resume(github) -> None:
 
 
 refuse_outside_check()
+if UNIT_FILE.exists():
+    sys.exit("Your own outside check is paused. Run `make outside-check-stop` first.")
 with fake_github(cluster) as (github, repository), tempfile.NamedTemporaryFile("w") as token:
     token.write(TOKEN)
     token.flush()
@@ -101,10 +105,12 @@ with fake_github(cluster) as (github, repository), tempfile.NamedTemporaryFile("
             rejected_token(github)
         pause_and_resume(github)
     finally:
-        script("resume")
-        script("stop")
-        state = Path.home() / ".local/state/ticket-sales"
-        for file in state.glob(f"outside-check-{repository.replace('/', '_')}.db*"):
-            file.unlink()
+        try:
+            script("resume")
+        finally:
+            script("stop")
+            state = Path.home() / ".local/state/ticket-sales"
+            for file in state.glob(f"outside-check-{repository.replace('/', '_')}.db*"):
+                file.unlink()
 cluster.check_seats()
 print("PASS")

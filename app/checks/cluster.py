@@ -56,11 +56,12 @@ class Cluster:
             check=True, text=True, stdout=subprocess.PIPE, cwd=ROOT,
         ).stdout  # fmt: skip
 
-    def configure(self, *settings: str, timeout: str = "3m") -> None:
+    def configure(self, *settings: str, timeout: str = "3m", note: str = "") -> None:
         """Change chart values, keep the rest, and wait for the rollout."""
         flags = [flag for setting in settings for flag in ("--set", setting)]
         self.helm(
             "upgrade", "tickets", "deploy/chart", "--reuse-values", *flags,
+            *(["--description", note] if note else []),
             "--wait", "--wait-for-jobs", "--timeout", timeout,
         )  # fmt: skip
 

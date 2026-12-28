@@ -52,6 +52,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             f"incidentBot.githubApi={github.url}",
             f"incidentBot.repository={repository}",
             "incidentBot.tokenSecret=fake-github",
+            note="TEST, never roll back to this: the incident bot uses a fake GitHub",
         )
         yield github, repository
     finally:

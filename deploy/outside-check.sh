@@ -14,7 +14,9 @@ HEARTBEAT=/api/v1/namespaces/default/services/incident-bot:http/proxy/heartbeat
 nodes() { docker ps -a --filter label=io.x-k8s.kind.cluster=tickets --format '{{.Names}}' | sort; }
 fresh_heartbeat() {
   local at
-  at=$(kubectl --context kind-tickets get --raw "$HEARTBEAT" 2>/dev/null) && ((at > $(date +%s) - 120))
+  at=$(kubectl --context kind-tickets get --raw "$HEARTBEAT" 2>/dev/null) || return 1
+  # Bash would run a command inside this text, so it must be a number.
+  [[ $at =~ ^[0-9]+$ ]] && ((at > $(date +%s) - 120))
 }
 FOLDER=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 

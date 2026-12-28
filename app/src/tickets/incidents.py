@@ -44,6 +44,7 @@ HISTORY_STEP = 15
 # An alert that is away for longer has cleared. Alertmanager looks at each group every 30 seconds,
 # so it reports an alert that comes back after this time.
 AWAY = 45
+FROM_HISTORY = "Found later in the history of Prometheus"
 RETRY_SECONDS = 2.0
 RETRY_LIMIT = 60
 # An expired token must not wait for the next incident to be noticed.
@@ -65,7 +66,7 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident ON incidents (alert) WHERE ended IS NULL;
 CREATE TABLE IF NOT EXISTS history (checked_until REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS heartbeat (at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS heartbeat (at INTEGER NOT NULL);
 """
 
 log = logging.getLogger("tickets.incidents")
@@ -119,11 +120,12 @@ class Store:
             )
 
     def resolved(self, alert: str, ended: float) -> None:
+        """An end before the start belongs to an earlier incident, already closed by another pod."""
         with self._transaction() as db:
             db.execute(
-                "UPDATE incidents SET ended = max(started, ?), version = version + 1"
-                " WHERE alert = ? AND ended IS NULL",
-                (ended, alert),
+                "UPDATE incidents SET ended = ?, version = version + 1"
+                " WHERE alert = ? AND ended IS NULL AND started <= ?",
+                (ended, alert, ended),
             )
 
     def open(self) -> dict[str, float]:
@@ -139,10 +141,21 @@ class Store:
         with self._transaction() as db:
             db.execute(
                 "INSERT INTO incidents (alert, severity, summary, started, ended)"
-                " SELECT ?, ?, 'Found later in the history of Prometheus', ?, ?"
+                " SELECT ?, ?, ?, ?, ?"
                 " WHERE NOT EXISTS (SELECT 1 FROM incidents WHERE alert = ?"
                 " AND started <= ? AND coalesce(ended, ?) + ? >= ?)",
-                (alert, severity, started, ended, alert, ended, ended, HISTORY_STEP, started),
+                (
+                    alert,
+                    severity,
+                    FROM_HISTORY,
+                    started,
+                    ended,
+                    alert,
+                    ended,
+                    ended,
+                    HISTORY_STEP,
+                    started,
+                ),
             )
 
     def unsent(self) -> list[Incident]:
@@ -160,13 +173,13 @@ class Store:
                 (issue, incident.version, incident.id),
             )
 
-    def beat(self, at: str) -> None:
+    def beat(self, at: int) -> None:
         """Saved like an incident, so the heartbeat stops when incidents cannot be saved."""
         with self._transaction() as db:
             db.execute("DELETE FROM heartbeat")
             db.execute("INSERT INTO heartbeat VALUES (?)", (at,))
 
-    def last_beat(self) -> str:
+    def last_beat(self) -> int:
         with self._transaction() as db:
             return db.execute("SELECT at FROM heartbeat").fetchone()[0]
 
@@ -190,7 +203,11 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 def _refuses_token(error: urllib.error.HTTPError, kind: str) -> bool:
     if error.code == 403:  # also the answer to too many requests
         headers = error.headers
-        return "Retry-After" not in headers and headers.get("X-RateLimit-Remaining") != "0"
+        return not (
+            "Retry-After" in headers
+            or headers.get("X-RateLimit-Remaining") == "0"
+            or b"rate limit" in error.read()
+        )
     # 404 is the answer to a token without access to this repository.
     return error.code == 401 or (error.code == 404 and kind == "read")
 
@@ -316,22 +333,32 @@ def pushing(store: Store, github: GitHub, stopping: threading.Event) -> Iterator
                 except BlockingIOError:
                     if done.wait(0.2):
                         return
-            failures = 0
+            # The failed attempts of each incident and when to try again. One that GitHub never
+            # accepts must not hold up the others.
+            waiting: dict[int, tuple[int, float]] = {}
             next_check = 0.0
             while not (done.is_set() or stopping.is_set()):
                 failed = False
                 try:
-                    for incident in store.unsent():
-                        failed |= not _push_one(store, github, incident)
+                    incidents = store.unsent()
                 except sqlite3.Error as error:
                     log.error("cannot read the incidents: %s", error)
+                    incidents = []
+                    done.wait(RETRY_SECONDS)
+                for incident in incidents:
+                    failures, retry_at = waiting.get(incident.id, (0, 0.0))
+                    if time.monotonic() < retry_at:
+                        continue
+                    if _push_one(store, github, incident):
+                        waiting.pop(incident.id, None)
+                        continue
                     failed = True
+                    delay = min(RETRY_LIMIT, RETRY_SECONDS * 2 ** min(failures + 1, 10))
+                    waiting[incident.id] = (failures + 1, time.monotonic() + delay)
                 if failed or time.monotonic() >= next_check:
                     github.check_token()
                     next_check = time.monotonic() + TOKEN_CHECK_SECONDS
-                failures = failures + 1 if failed else 0
-                delay = min(RETRY_LIMIT, RETRY_SECONDS * 2 ** min(failures, 10)) if failed else 0.5
-                done.wait(delay)
+                done.wait(min(0.5, RETRY_SECONDS))
 
     thread = threading.Thread(target=push, name="github", daemon=True)
     thread.start()
@@ -407,8 +434,8 @@ def close_cleared(store: Store, history: History, now: float) -> None:
         last, away = started, 0
         for at in sorted(there | times["beats"]):
             # Without a heartbeat Prometheus was down, and that says nothing about the alert.
-            last, away = (at, 0) if at in there else (last, away + step)
-            if away > AWAY:
+            last, away = (max(at, started), 0) if at in there else (last, away + step)
+            if away > max(AWAY, step):  # never because of one missing sample
                 store.resolved(alert, last)
                 again = min((at for at in times["firing"] if at > last), default=None)
                 if again:
@@ -417,7 +444,7 @@ def close_cleared(store: Store, history: History, now: float) -> None:
 
 
 def catch_up(store: Store, history: History, now: float) -> None:
-    """Find incidents that began and ended while the bot was down.
+    """Find incidents that Alertmanager did not report, such as while the bot was down.
 
     Alertmanager does not send an alert that is over before its first delivery succeeds.
     """
@@ -440,6 +467,9 @@ def catch_up(store: Store, history: History, now: float) -> None:
                     store.missed(alert, severity, first, last)
                 else:
                     until = min(until, first)  # read it again when it is over
+                    if first < settled and alert not in store.open():
+                        # Alertmanager had time to report it. It may have sent an old start time.
+                        store.firing(alert, severity, FROM_HISTORY, first)
                 first = at
             last = at
     store.checked_until(max(start, until))
@@ -466,13 +496,13 @@ def run_bot(stopping: threading.Event) -> None:
     def alerts(body: bytes) -> None:
         first = json.loads(body)["alerts"][0]
         if first["labels"]["alertname"] == ALWAYS_FIRING:
-            store.beat(first["annotations"]["at"])
+            store.beat(int(first["annotations"]["at"]))
         else:
             receive(store, body)
 
     routes = {
         "/healthz": lambda: b"ok",
-        "/heartbeat": lambda: store.last_beat().encode(),
+        "/heartbeat": lambda: b"%d" % store.last_beat(),
         "/metrics": lambda: (
             b"# TYPE incident_bot_github_rejected gauge\n"
             b"incident_bot_github_rejected %d\n" % github.rejected

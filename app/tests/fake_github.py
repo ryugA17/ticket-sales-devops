@@ -19,6 +19,8 @@ class FakeGitHub:
         self.headers: dict[str, str] = {}
         self.lose_next_reply = False
         self.deleted: set[int] = set()
+        self.moved: set[int] = set()
+        self.message = "failed"
         self.delay = 0.0
         self._token = token
         self._repository = repository
@@ -58,7 +60,7 @@ class FakeGitHub:
 
             def answer(self, path: str, sent: dict) -> tuple[int, object]:
                 if fake.fail_with:
-                    return fake.fail_with, {"message": "failed"}
+                    return fake.fail_with, {"message": fake.message}
                 if self.headers["Authorization"] != f"Bearer {fake._token}":
                     return 401, {"message": "Bad credentials"}
                 if fake.read_only and self.command != "GET":
@@ -72,6 +74,8 @@ class FakeGitHub:
                 number = path.removeprefix(issues + "/")
                 if number.isdigit() and int(number) in fake.deleted:
                     return 410, {"message": "This issue was deleted"}
+                if number.isdigit() and int(number) in fake.moved:
+                    return 301, {"message": "Moved Permanently"}
                 if self.command == "PATCH" and number.isdigit():
                     fake.issues[int(number) - 1] |= sent
                     return 200, fake.issues[int(number) - 1]
