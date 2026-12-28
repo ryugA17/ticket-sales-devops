@@ -204,9 +204,13 @@ tests:
       - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="api"}'
         values: '1x7 0x16 1x25'
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 5m  # still active, so that an open incident does not look recovered
         alertname: MonitoringDataMissing
-        exp_alerts: []
+        exp_alerts:
+          - exp_labels: {severity: "sev2", source: "api", job: "api"}
+            exp_annotations:
+              summary: "No data from api, so its alerts cannot fire"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/MonitoringDataMissing.md
       - eval_time: 6m30s
         alertname: MonitoringDataMissing
         exp_alerts: []

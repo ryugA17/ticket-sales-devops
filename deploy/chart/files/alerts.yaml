@@ -68,12 +68,14 @@ groups:
           runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/OrderBacklog.md
           summary: "The oldest pending order has waited {{ $value | humanizeDuration }}, the target is 30 s"
       - alert: MonitoringDataMissing
-        # Stopped pods send no data. That is one incident, not two. After it, the data of the new
-        # pods can come a little later than the pods.
+        # After ApiDown or OrderBacklog, the data of the new pods can come later than the pods.
+        # While they fire, Alertmanager holds this alert back.
         expr: >
           (label_replace(absent(http_requests_total{job="api"}), "source", "api", "", "")
           or label_replace(absent(up{job="worker"} == 1), "source", "worker", "", ""))
-          unless on() last_over_time(ALERTS{alertname=~"ApiDown|OrderBacklog", alertstate="firing"}[2m])
+          unless on() (
+            last_over_time(ALERTS{alertname=~"ApiDown|OrderBacklog", alertstate="firing"}[2m])
+            unless on() ALERTS{alertname=~"ApiDown|OrderBacklog", alertstate="firing"})
           or label_replace(absent(kube_node_status_condition), "source", "kube-state-metrics", "", "")
           or label_replace(absent(container_memory_working_set_bytes), "source", "kubelet", "", "")
         for: 1m

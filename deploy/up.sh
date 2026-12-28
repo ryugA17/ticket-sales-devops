@@ -7,9 +7,7 @@ CLUSTER=tickets
 export HELM_KUBECONTEXT=kind-$CLUSTER
 k() { kubectl --context "kind-$CLUSTER" "$@"; }
 
-NEW=
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
-  NEW=1
   kind create cluster --config deploy/kind.yaml --wait 180s
 fi
 k wait --for=condition=Ready nodes --all --timeout=180s
@@ -20,10 +18,9 @@ random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 k get secret tickets-db >/dev/null 2>&1 ||
   k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
 
-forget() { (cd app && uv run python checks/fake_bot.py "$@"); }
 if helm get values tickets 2>/dev/null | grep -q 'repository: check/'; then
   echo "A check was stopped before it could clean up. Its faults must not become real issues."
-  forget
+  k delete secret/github-token configmap/incident-bot-ready --ignore-not-found
 fi
 
 STACK=kube-prometheus-stack-96.11.0
@@ -61,8 +58,12 @@ EOF
 fi
 helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "$@" >/dev/null
-# Alerts during the first install are normal. The bot gets its token after it forgot them.
-if [[ $NEW ]]; then forget saved; fi
+# Alerts during the first install are normal. The bot gets its token after it forgot them. The
+# marker is needed because the first run may stop halfway.
+if ! k get configmap incident-bot-ready >/dev/null 2>&1; then
+  (cd app && uv run python checks/fake_bot.py)
+  k create configmap incident-bot-ready
+fi
 ./deploy/github-token.sh cluster
 k rollout status -n kube-system deployment/metrics-server --timeout=120s
 k rollout status -n monitoring statefulset/loki --timeout=180s

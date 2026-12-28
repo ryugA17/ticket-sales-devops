@@ -38,7 +38,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     """The fake GitHub and the name of the repository in it."""
     # A closed terminal or a `kill` must clean up as well.
     for name in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, lambda *_: sys.exit("stopped"))
+        signal.signal(name, _stop)
     normal = cluster.values("incidentBot")
     if normal["repository"].startswith("check/"):
         sys.exit("An earlier check left the bot on a fake GitHub. Run `make up` first.")
@@ -59,7 +59,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             "incidentBot.tokenSecret=fake-github",
             note="TEST, never roll back to this: the incident bot uses a fake GitHub",
         )
-        _wait_until_quiet()  # such as GitHubTokenRejected, which the fake GitHub ends
+        _wait_until_quiet("GitHubTokenRejected")  # the fake GitHub ends it
         yield github, repository
     finally:
         try:
@@ -81,14 +81,22 @@ def forget_faults(cluster: Cluster, repository: str, *also_saved: str) -> None:
     )
 
 
-def _wait_until_quiet() -> None:
+def _stop(*_: object) -> None:
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, signal.SIG_IGN)  # a second signal must not stop the cleanup
+    sys.exit("stopped")
+
+
+def _wait_until_quiet(alert: str = "") -> None:
+    """Wait until this alert, or any alert, no longer fires."""
     with prometheus() as prom:
         deadline = time.monotonic() + 300
-        while firing := prom.firing():
+        while firing := prom.firing() & {alert} if alert else prom.firing():
             assert time.monotonic() < deadline, f"still firing: {firing}"
             time.sleep(2)
 
 
 if __name__ == "__main__":
-    # After a check that could not clean up, and after the first install. `make up` runs this.
-    forget_faults(Cluster(), "ryugA17/ticket-sales-devops", *sys.argv[1:])
+    # `make up` runs this after the first install, and after a check that could not clean up.
+    _wait_until_quiet()
+    forget_faults(Cluster(), "ryugA17/ticket-sales-devops", "saved")
