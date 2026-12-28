@@ -176,7 +176,7 @@ def step(
                 locust.wait()
         assert locust.returncode == 0, (out / "log").read_text()[-3000:]
         with (out / "run_stats.csv").open() as file:
-            stats = {row["Name"]: row for row in csv.DictReader(file)}
+            stats = {r["Name"]: r for r in csv.DictReader(file) if r["Request Count"] != "0"}
         # The processes write their counts while they exit. A missing file would hide lost orders.
         deadline = time.monotonic() + 30
         while len(counts := read_counts(out)) < LOCUST_PROCESSES:
