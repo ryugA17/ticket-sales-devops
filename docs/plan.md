@@ -176,7 +176,7 @@ Files: `app/src/tickets/incidents.py`, `docs/incident-process.md`, `docs/inciden
 - [x] Unit: webhook tests cover firing, repeat, resolved and GitHub being down.
 - [x] Live: scale the worker to zero. One issue opens, then gets the times and closes after recovery.
 - [x] Perf: time from alert firing to issue is under 60 seconds.
-- [ ] Live with the real GitHub: needs the token from the user, then `checks/incidents.py --github`.
+- [x] Live with the real GitHub: two faults opened one issue each, and both closed.
 
 ### PR6. Terraform for k3s on EC2
 Files: `infra/`, `Makefile`, CI
