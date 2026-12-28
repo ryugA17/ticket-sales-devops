@@ -1,6 +1,7 @@
 import json
 import logging
 import socket
+import sqlite3
 import threading
 import time
 from datetime import UTC, datetime
@@ -242,6 +243,19 @@ def test_an_issue_that_github_never_accepts_does_not_hold_up_others(
     time.sleep(0.7)
     bot(NOW, name="ApiDown")
     wait_until(lambda: len(github.issues) == 2, seconds=3)
+
+
+def test_a_full_disk_does_not_stop_the_bot_for_good(bot, store, github, monkeypatch):
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "sent", full)
+        bot(NOW)
+        wait_until(lambda: github.issues)
+        time.sleep(0.3)
+    wait_until(lambda: not store.unsent())
+    assert len(github.issues) == 1
 
 
 def test_a_restart_keeps_what_was_not_sent(tmp_path, github, token, monkeypatch):

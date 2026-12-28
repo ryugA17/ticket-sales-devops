@@ -190,6 +190,29 @@ tests:
       - eval_time: 7m
         alertname: MonitoringDataMissing
         exp_alerts: []
+  - name: the API is down, and its data comes back later than its pods
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{job="api"}'
+        values: '1x7 stale _x19 1x20'
+      - series: 'up{job="worker"}'
+        values: '1x50'
+      - series: 'container_memory_working_set_bytes'
+        values: '1x50'
+      - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
+        values: '1x50'
+      - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="api"}'
+        values: '1x7 0x16 1x25'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MonitoringDataMissing
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: MonitoringDataMissing
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: ApiDown
+        exp_alerts: []
   - name: every worker scrape fails
     interval: 15s
     input_series:
@@ -201,6 +224,8 @@ tests:
         values: '0x20'
       - series: 'kube_node_status_condition{node="a",condition="Ready",status="true"}'
         values: '1x40'
+      - series: 'kube_deployment_status_replicas_available{namespace="default", deployment="api"}'
+        values: '2x40'
     alert_rule_test:
       - eval_time: 2m
         alertname: MonitoringDataMissing

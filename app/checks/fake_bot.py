@@ -1,5 +1,6 @@
 """Point the incident bot at a fake GitHub, so faults made on purpose open no real issue."""
 
+import signal
 import subprocess
 import sys
 import time
@@ -18,7 +19,11 @@ FORGET = """
 import sys, time
 from pathlib import Path
 from tickets.incidents import Store
-Store(Path('/data', sys.argv[1].replace('/', '_') + '.db')).checked_until(time.time())
+file = Path('/data', sys.argv[1].replace('/', '_') + '.db')
+Store(file).checked_until(time.time())
+if sys.argv[2:]:
+    with Store(file)._transaction() as db:
+        db.execute("DELETE FROM incidents WHERE issue IS NULL")
 """
 
 
@@ -31,12 +36,12 @@ def refuse_outside_check() -> None:
 @contextmanager
 def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     """The fake GitHub and the name of the repository in it."""
+    # A closed terminal or a `kill` must clean up as well.
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, lambda *_: sys.exit("stopped"))
     normal = cluster.values("incidentBot")
     if normal["repository"].startswith("check/"):
-        sys.exit(
-            "An earlier check left the bot on a fake GitHub. Run this first, so that its faults do"
-            " not become real issues:\n  uv run python checks/fake_bot.py && make -C .. up"
-        )
+        sys.exit("An earlier check left the bot on a fake GitHub. Run `make up` first.")
     each = "{{range .IPAM.Config}}{{println .Gateway}}{{end}}"
     gateways = subprocess.run(
         ["docker", "network", "inspect", "kind", "-f", each],
@@ -54,6 +59,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             "incidentBot.tokenSecret=fake-github",
             note="TEST, never roll back to this: the incident bot uses a fake GitHub",
         )
+        _wait_until_quiet()  # such as GitHubTokenRejected, which the fake GitHub ends
         yield github, repository
     finally:
         try:
@@ -67,10 +73,12 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             github.close()
 
 
-def forget_faults(cluster: Cluster, repository: str) -> None:
+def forget_faults(cluster: Cluster, repository: str, *also_saved: str) -> None:
     cluster.kubectl("scale", "deploy/incident-bot", "--replicas=1")
     cluster.kubectl("rollout", "status", "deploy/incident-bot", "--timeout=120s")
-    cluster.kubectl("exec", "deploy/incident-bot", "--", "python", "-c", FORGET, repository)
+    cluster.kubectl(
+        "exec", "deploy/incident-bot", "--", "python", "-c", FORGET, repository, *also_saved
+    )
 
 
 def _wait_until_quiet() -> None:
@@ -82,5 +90,5 @@ def _wait_until_quiet() -> None:
 
 
 if __name__ == "__main__":
-    # After a check that could not clean up. Then `make up` gives the bot its normal settings.
-    forget_faults(Cluster(), "ryugA17/ticket-sales-devops")
+    # After a check that could not clean up, and after the first install. `make up` runs this.
+    forget_faults(Cluster(), "ryugA17/ticket-sales-devops", *sys.argv[1:])

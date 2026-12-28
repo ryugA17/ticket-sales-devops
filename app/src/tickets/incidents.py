@@ -371,17 +371,19 @@ def pushing(store: Store, github: GitHub, stopping: threading.Event) -> Iterator
 
 def _push_one(store: Store, github: GitHub, incident: Incident) -> bool:
     try:
-        issue = github.write(incident)
-    except Exception as error:
-        if incident.issue and getattr(error, "code", None) == 410:
+        try:
+            issue = github.write(incident)
+        except urllib.error.HTTPError as error:
+            if error.code != 410 or not incident.issue:
+                raise
             log.warning("issue %s was deleted, so it stays that way", incident.issue)
-            store.sent(incident, incident.issue)
-            return True
+            issue = incident.issue
+        store.sent(incident, issue)
+    except Exception as error:
         # Only the kind of error. The message of some errors repeats the header with the token.
         code = f" {error.code}" if isinstance(error, urllib.error.HTTPError) else ""
-        log.error("GitHub, %s: %s%s, will retry", incident.alert, type(error).__name__, code)
+        log.error("no issue for %s: %s%s, will retry", incident.alert, type(error).__name__, code)
         return False
-    store.sent(incident, issue)
     state = "open" if incident.ended is None else "closed"
     log.info("issue %s is up to date: %s, %s", issue, incident.alert, state)
     return True

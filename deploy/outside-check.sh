@@ -54,7 +54,7 @@ stop)
 pause)
   # Disabled, so that a login or a restart of the laptop does not start it again.
   if [[ -f $FOLDER/$UNIT ]]; then systemctl --user disable --now --quiet "$UNIT"; fi
-  nodes | xargs -r docker stop >/dev/null
+  nodes | xargs -r docker stop -t 60 >/dev/null
   echo "The outside check and the cluster are stopped. Continue with: make resume"
   ;;
 resume)

@@ -53,7 +53,7 @@ If you delete an issue on GitHub, the bot leaves it deleted.
 
 ## Tests
 
-`make alerts` and `make incidents` cause real faults, so they send the bot to a fake GitHub while they run. They open no real issue. `make incidents` refuses to start while the outside check runs. Other tests that stop part of the system for longer, such as a drill, do open issues.
+The checks that cause faults or an overload, such as `make alerts` and `make capacity`, send the bot to a fake GitHub while they run. They open no real issue. If one is killed, run `make up`. `make incidents` refuses to start while the outside check runs. Other tests that stop part of the system for longer, such as a drill, do open issues.
 
 ## Set up
 

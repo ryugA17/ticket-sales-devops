@@ -20,6 +20,7 @@ from pathlib import Path
 
 import psycopg
 from cluster import Cluster
+from fake_bot import fake_github
 from prometheus import Prometheus, forward, prometheus
 from watching import watching
 
@@ -260,6 +261,7 @@ def load_test(
         "get", "secret", "tickets-db", "-o", "go-template={{.data.password | base64decode}}"
     )
     with (
+        fake_github(cluster),  # an overload here must not open a real issue
         prometheus() as prom,
         forward("pod/postgres-0", 15440, 5432, namespace="default"),
         psycopg.connect(
