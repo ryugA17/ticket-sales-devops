@@ -46,7 +46,8 @@ k apply -k deploy/monitoring/logs >/dev/null
 
 docker compose build --quiet api
 # A tag taken from the image content means every code change starts a rollout.
-TAG=$(docker image inspect tickets:local --format '{{.Id}}' | cut -d: -f2 | cut -c1-12)
+# The prefix keeps it text. Helm reads a hash with only digits as a number and changes it.
+TAG=build-$(docker image inspect tickets:local --format '{{.Id}}' | cut -d: -f2 | cut -c1-12)
 docker tag tickets:local "tickets:$TAG"
 kind load docker-image "tickets:$TAG" --name "$CLUSTER" >/dev/null
 
@@ -65,6 +66,8 @@ helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
 # Alerts during the first install are normal. The bot gets its token after it forgot them. The
 # marker is needed because the first run may stop halfway.
 if ! k get configmap incident-bot-ready >/dev/null 2>&1; then
+  k rollout status -n monitoring --timeout=300s \
+    statefulset/prometheus-monitoring-kube-prometheus-prometheus
   (cd app && uv run python checks/fake_bot.py)
   k create configmap incident-bot-ready
 fi
