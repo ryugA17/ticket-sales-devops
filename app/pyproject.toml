@@ -39,5 +39,9 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "RUF"]
 dev = [
     "httpx>=0.29.0",
     "pytest>=9.2.0",
+    "pyyaml>=6.0.5",
     "ruff>=0.17.8",
+]
+load = [
+    "locust>=2.48.0",
 ]

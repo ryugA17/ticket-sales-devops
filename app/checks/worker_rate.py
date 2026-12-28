@@ -1,12 +1,11 @@
-"""Orders one worker replica finishes per second, for several concurrency settings."""
+"""Orders finished per second for several settings, each written as replicas x payments at once."""
 
-import json
 import sys
 import time
 
 from cluster import Cluster
 
-BACKLOG, SECONDS = 12_000, 10
+BACKLOG, SECONDS = 30_000, 10
 
 cluster = Cluster()
 FINISHED = (
@@ -19,19 +18,20 @@ def finished() -> tuple[float, int]:
     return float(at), int(count)
 
 
-normal = json.loads(cluster.helm("get", "values", "tickets", "--all", "-o", "json"))["worker"]
+normal = cluster.values("worker")
 try:
-    for concurrency in map(int, sys.argv[1:] or ["1", "8", "16"]):
+    for setting in sys.argv[1:] or ["1x16", "2x16", "3x16"]:
+        replicas, concurrency = map(int, setting.split("x"))
         cluster.configure("worker.replicas=0")
+        cluster.empty_database()
         cluster.query(
-            "TRUNCATE events, orders, payments CASCADE;"
             f"INSERT INTO events (name, capacity, reserved) VALUES ('rate', {BACKLOG}, {BACKLOG});"
             "INSERT INTO orders (event_id, user_id, idempotency_key)"
             " SELECT e.id, 'load', 'k' || n FROM events e,"
             f" generate_series(1, {BACKLOG}) n;"
             "ANALYZE"
         )
-        cluster.configure("worker.replicas=1", f"worker.concurrency={concurrency}")
+        cluster.configure(f"worker.replicas={replicas}", f"worker.concurrency={concurrency}")
         start, before = finished()
         time.sleep(SECONDS)
         cpu = cluster.kubectl(
@@ -41,8 +41,9 @@ try:
         assert after < BACKLOG, "the backlog ran out, so the rate is too low"
         throttled = next(line for line in cpu.splitlines() if line.startswith("nr_throttled"))
         print(
-            f"concurrency {concurrency:>2}: {(after - before) / (end - start):.0f} orders/s"
-            f" over {end - start:.1f} s, slot limit {concurrency / 0.05:.0f}/s, {throttled}"
+            f"{setting}: {(after - before) / (end - start):.0f} orders/s"
+            f" over {end - start:.1f} s, slot limit {replicas * concurrency / 0.05:.0f}/s,"
+            f" one pod {throttled}"
         )
 finally:
     cluster.configure(

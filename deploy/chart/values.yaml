@@ -3,19 +3,30 @@ image:
   tag: ""  # required
 
 api:
+  # Used only when autoscaling is off.
   replicas: 2
-  poolSize: 10
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    # Checked against the Postgres connection limit in app/tests/test_connection_limit.py.
+    maxReplicas: 6
+    # A pod is one Python process, so it cannot use much more than 1 core. The target is well
+    # below that, because buyers keep their connections and new pods stay idle at first.
+    averageCpu: 400m
+  poolSize: 5
   nodePort: null  # set to publish the API on a port of every node
   resources:
     requests: {cpu: 250m, memory: 128Mi}
     limits: {cpu: "2", memory: 256Mi}
 
 worker:
-  replicas: 2
-  # Measured: one replica at 16 finishes 276 orders/s. 20 test users send about 179/s.
+  # A fixed count. Workers mostly wait for payments, so their CPU does not show a backlog.
+  # Measured: see docs/results.md. Six API pods accept about 790 orders/s.
+  replicas: 3
   concurrency: 16
-  poolSize: 4
+  poolSize: 3
   paymentSeconds: 0.05
+  paymentFailRate: 0  # share of the simulated payments that are declined
   claimSeconds: 30
   resources:
     requests: {cpu: 100m, memory: 96Mi}

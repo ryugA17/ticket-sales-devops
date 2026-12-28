@@ -27,6 +27,7 @@ spec:
             - {name: POOL_SIZE, value: {{ .Values.worker.poolSize | quote }}}
             - {name: WORKER_CONCURRENCY, value: {{ .Values.worker.concurrency | quote }}}
             - {name: PAYMENT_SECONDS, value: {{ .Values.worker.paymentSeconds | quote }}}
+            - {name: PAYMENT_FAIL_RATE, value: {{ .Values.worker.paymentFailRate | quote }}}
             - {name: CLAIM_SECONDS, value: {{ .Values.worker.claimSeconds | quote }}}
           startupProbe:
             httpGet: {path: /healthz, port: http}

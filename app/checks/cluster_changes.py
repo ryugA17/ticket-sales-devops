@@ -131,7 +131,8 @@ def ready_workers() -> set[str]:
 
 
 print("== deploy a worker that crashes on startup")
-wait_until(lambda: len(ready_workers()) == 2, 60)
+wanted = int(cluster.kubectl("get", "deploy/worker", "-o", "jsonpath={.spec.replicas}"))
+wait_until(lambda: len(ready_workers()) == wanted, 60)
 healthy = ready_workers()
 try:
     cluster.configure("worker.concurrency=0", timeout="20s")
