@@ -4,6 +4,7 @@ import json
 import signal
 import subprocess
 import sys
+from datetime import UTC, datetime
 
 from stack import ROOT
 
@@ -30,6 +31,9 @@ def require_local_kind() -> None:
             f"Refused: these checks change and empty the database. {CONTEXT} points to"
             f" {server or 'nothing'}, but the local kind cluster is at {published or 'no address'}."
         )
+
+
+BEGAN = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # like the times of Kubernetes
 
 
 class Cluster:
@@ -93,7 +97,10 @@ class Cluster:
         )
 
     def check_monitoring_pods(self) -> None:
-        """No monitoring container may have restarted or run out of memory."""
+        """No monitoring container may have restarted since this check began, or run out of memory.
+
+        Earlier restarts do not count, because `make pause` and `make resume` cause them.
+        """
         pods = json.loads(self.kubectl("get", "pods", "-n", "monitoring", "-o", "json"))["items"]
         containers = [
             (pod["metadata"]["name"], status)
@@ -103,7 +110,7 @@ class Cluster:
         restarted = [
             f"{pod}/{s['name']}: {s['restartCount']} restarts, last {s['lastState']}"
             for pod, s in containers
-            if s["restartCount"] or s["lastState"]
+            if s["lastState"] and s["lastState"]["terminated"]["finishedAt"] >= BEGAN
         ]
         # The kernel's counters. They also see a killed child process that restarts no container.
         read = "find /sys/fs/cgroup -path '*-pod*.slice/memory.events' | xargs grep -h '^oom_kill '"
