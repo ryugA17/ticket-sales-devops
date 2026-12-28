@@ -6,7 +6,7 @@ This alert cannot open its own issue until the token works again. It shows on th
 
 ## Check
 
-1. `kubectl logs deploy/incident-bot --tail=20` shows the answer. 401 is an expired or revoked token. 403 or 404 is a token without access.
+1. `kubectl logs deploy/incident-bot --tail=20` shows the answer. 401 is an expired or revoked token. 403 or 404 is a token without access, or one that can only read issues.
 2. Until this is fixed, watch the *Alerts* panel of the dashboard for other incidents.
 
 ## Mitigate

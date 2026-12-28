@@ -25,7 +25,7 @@ def serving(
 
         def do_POST(self) -> None:
             size = int(self.headers.get("Content-Length") or 0)
-            if size > MAX_BODY:
+            if not 0 <= size <= MAX_BODY:
                 self.send_error(413)
                 return
             body, post = self.rfile.read(size), posts.get(self.path)

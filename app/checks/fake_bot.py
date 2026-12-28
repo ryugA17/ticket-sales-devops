@@ -33,7 +33,10 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     """The fake GitHub and the name of the repository in it."""
     normal = cluster.values("incidentBot")
     if normal["repository"].startswith("check/"):
-        sys.exit("An earlier check left the bot on a fake GitHub. Run `make up` first.")
+        sys.exit(
+            "An earlier check left the bot on a fake GitHub. Run this first, so that its faults do"
+            " not become real issues:\n  uv run python checks/fake_bot.py && make -C .. up"
+        )
     each = "{{range .IPAM.Config}}{{println .Gateway}}{{end}}"
     gateways = subprocess.run(
         ["docker", "network", "inspect", "kind", "-f", each],
@@ -54,16 +57,19 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     finally:
         try:
             _wait_until_quiet()
-            # Otherwise the bot would find the faults in the history and report them for real.
-            cluster.kubectl("scale", "deploy/incident-bot", "--replicas=1")
-            cluster.kubectl("rollout", "status", "deploy/incident-bot", "--timeout=120s")
-            cluster.kubectl(
-                "exec", "deploy/incident-bot", "--", "python", "-c", FORGET, normal["repository"]
-            )
         finally:
+            # If this fails, the bot stays on the fake GitHub. Otherwise it would find the faults
+            # in the history and report them for real.
+            forget_faults(cluster, normal["repository"])
             cluster.configure(*(f"incidentBot.{key}={value}" for key, value in normal.items()))
             cluster.kubectl("delete", "secret", "fake-github")
             github.close()
+
+
+def forget_faults(cluster: Cluster, repository: str) -> None:
+    cluster.kubectl("scale", "deploy/incident-bot", "--replicas=1")
+    cluster.kubectl("rollout", "status", "deploy/incident-bot", "--timeout=120s")
+    cluster.kubectl("exec", "deploy/incident-bot", "--", "python", "-c", FORGET, repository)
 
 
 def _wait_until_quiet() -> None:
@@ -72,3 +78,8 @@ def _wait_until_quiet() -> None:
         while firing := prom.firing():
             assert time.monotonic() < deadline, f"still firing: {firing}"
             time.sleep(2)
+
+
+if __name__ == "__main__":
+    # After a check that could not clean up. Then `make up` gives the bot its normal settings.
+    forget_faults(Cluster(), "ryugA17/ticket-sales-devops")

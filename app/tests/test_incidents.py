@@ -1,5 +1,6 @@
 import json
 import logging
+import socket
 import threading
 import time
 from datetime import UTC, datetime
@@ -102,7 +103,7 @@ def test_the_same_alert_later_is_a_new_incident(bot, store, github):
 
 def prometheus(firing=(), pending=(), beats=()):
     """The history of OrderBacklog and of the heartbeat, one sample every 15 seconds."""
-    return lambda _query, _start, _end: [
+    return lambda *_: [
         ({"alertname": "OrderBacklog", "alertstate": "firing", "severity": "sev2"}, [*firing]),
         ({"alertname": "OrderBacklog", "alertstate": "pending", "severity": "sev2"}, [*pending]),
         ({"alertname": "AlwaysFiring", "alertstate": "firing", "severity": "none"}, [*beats]),
@@ -235,7 +236,7 @@ def test_a_rejected_token_is_noticed_without_an_incident(store, github, token, m
     monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
     monkeypatch.setattr(incidents, "TOKEN_CHECK_SECONDS", 0.1)
     told = []
-    client = GitHub(github.url, REPOSITORY, token, on_rejected=lambda: told.append(1))
+    client = GitHub(github.url, REPOSITORY, token, on_rejected=lambda: told.append(1) or True)
     with pushing(store, client, threading.Event()):
         wait_until(lambda: github.requests)
         github.fail_with = 503  # GitHub is down, which says nothing about the token
@@ -249,7 +250,67 @@ def test_a_rejected_token_is_noticed_without_an_incident(store, github, token, m
         assert client.rejected
         github.fail_with = None
         wait_until(lambda: not client.rejected)
-    assert told == [1]
+    assert told
+
+
+def test_a_token_that_can_only_read_is_rejected_until_a_write_works(
+    store, github, token, monkeypatch
+):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(incidents, "TOKEN_CHECK_SECONDS", 0.05)
+    github.read_only = True
+    client = GitHub(github.url, REPOSITORY, token)
+    with pushing(store, client, threading.Event()):
+        receive(store, webhook(NOW))
+        wait_until(lambda: client.rejected)
+        for _ in range(20):
+            assert client.rejected
+            time.sleep(0.02)
+        github.read_only = False
+        wait_until(lambda: not client.rejected and github.issues)
+
+
+@pytest.mark.parametrize("header", [{"Retry-After": "60"}, {"X-RateLimit-Remaining": "0"}])
+def test_a_rate_limit_is_not_a_rejected_token(github, token, header):
+    github.fail_with, github.headers = 403, header
+    client = GitHub(github.url, REPOSITORY, token)
+    client.check_token()
+    assert not client.rejected
+
+
+def test_the_notification_is_repeated_until_it_worked(github, token):
+    github.fail_with = 401
+    answers = [False, False, True]
+    client = GitHub(github.url, REPOSITORY, token, on_rejected=lambda: answers.pop(0))
+    for _ in range(5):
+        client.check_token()
+    assert answers == []
+
+
+def test_an_alert_name_cannot_change_the_query(store):
+    with pytest.raises(ValueError):
+        receive(store, webhook(NOW, name='x"'))
+    assert store.unsent() == []
+
+
+def test_an_incident_longer_than_a_day_keeps_its_real_end(store):
+    asked = []
+
+    def history(_query, start, end, step):
+        asked.append((end - start) / step)
+        times = [end - n * step for n in range(int((end - start) / step) + 1)]
+        name = {"alertstate": "firing", "severity": "sev2"}
+        fired = [at for at in times if at <= NOW + 18_000]
+        return [
+            (name | {"alertname": "OrderBacklog"}, fired),
+            (name | {"alertname": "AlwaysFiring"}, times),
+        ]
+
+    receive(store, webhook(NOW))
+    close_cleared(store, history, now=NOW + 126_000)  # it lasted 5 hours, 30 hours ago
+    [incident] = store.unsent()
+    assert incident.ended == pytest.approx(NOW + 18_000, abs=60)
+    assert max(asked) < 11_000  # more points than Prometheus returns
 
 
 def test_a_missing_token_is_not_a_rejected_one(store, github, tmp_path, monkeypatch):
@@ -261,7 +322,7 @@ def test_a_missing_token_is_not_a_rejected_one(store, github, tmp_path, monkeypa
 
 
 def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
-    def history(_query, start, end):
+    def history(*_):
         """Every 15 seconds: one alert that came and went, and two that the bot knows."""
         return [
             ({"alertname": "ApiDown", "severity": "sev1"}, range(NOW + 100, NOW + 161, 15)),
@@ -354,6 +415,13 @@ def test_monitoring_that_stops_again_at_once_is_a_second_incident(store):
     assert [(i.started - NOW, i.ended - NOW) for i in store.unsent()] == [(0, 280), (280, 590)]
 
 
+def test_a_second_outage_soon_after_the_check_started_is_reported(store):
+    # No answer (None) when the check starts. One heartbeat comes through, then it stops again.
+    beat = lambda at: None if at < 210 else 170  # noqa: E731
+    poll(store, [(at, beat(at)) for at in range(0, 406, 15)])
+    assert [i.ended is None for i in store.unsent()] == [False, True]
+
+
 def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     import httpx
 
@@ -362,6 +430,9 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     _process, url = start("incident-bot", DATA_DIR=str(folder), GITHUB_REPOSITORY=REPOSITORY)
     assert httpx.post(f"{url}/alerts", content=webhook(NOW)).status_code == 200
     assert httpx.post(f"{url}/alerts", content=b"broken").status_code == 500
+    with socket.create_connection(("127.0.0.1", int(url.rpartition(":")[2])), timeout=5) as raw:
+        raw.sendall(b"POST /alerts HTTP/1.1\r\nContent-Length: -1\r\n\r\n")
+        assert b" 413 " in raw.recv(100)
     assert httpx.get(f"{url}/metrics").text.endswith("incident_bot_github_rejected 0\n")
     assert httpx.get(f"{url}/heartbeat").status_code == 500  # none yet
     beat = json.dumps({"alerts": [{"labels": {"alertname": "AlwaysFiring"},
@@ -370,6 +441,9 @@ def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
     assert httpx.get(f"{url}/heartbeat").text == str(NOW)
     (folder / "me_shop.db").unlink()
     folder.chmod(0o500)
+    # The heartbeat must stop as well, or nobody would notice.
+    assert httpx.post(f"{url}/alerts", content=beat).status_code == 500
+    assert httpx.get(f"{url}/heartbeat").status_code == 500
     late = webhook(NOW, name="ApiDown")
     assert httpx.post(f"{url}/alerts", content=late).status_code == 500
     folder.chmod(0o700)

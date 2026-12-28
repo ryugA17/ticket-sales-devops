@@ -15,6 +15,8 @@ class FakeGitHub:
         self.issues: list[dict] = []
         self.requests: list[tuple[str, str]] = []
         self.fail_with: int | None = None
+        self.read_only = False
+        self.headers: dict[str, str] = {}
         self.lose_next_reply = False
         self.deleted: set[int] = set()
         self.delay = 0.0
@@ -49,6 +51,8 @@ class FakeGitHub:
                 body = json.dumps(reply).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in fake.headers.items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -57,6 +61,8 @@ class FakeGitHub:
                     return fake.fail_with, {"message": "failed"}
                 if self.headers["Authorization"] != f"Bearer {fake._token}":
                     return 401, {"message": "Bad credentials"}
+                if fake.read_only and self.command != "GET":
+                    return 403, {"message": "Resource not accessible by personal access token"}
                 issues = f"/repos/{fake._repository}/issues"
                 if self.command == "GET" and path == issues:
                     return 200, fake.issues

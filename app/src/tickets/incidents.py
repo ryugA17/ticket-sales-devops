@@ -12,6 +12,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -64,6 +65,7 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_incident ON incidents (alert) WHERE ended IS NULL;
 CREATE TABLE IF NOT EXISTS history (checked_until REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS heartbeat (at TEXT NOT NULL);
 """
 
 log = logging.getLogger("tickets.incidents")
@@ -158,6 +160,16 @@ class Store:
                 (issue, incident.version, incident.id),
             )
 
+    def beat(self, at: str) -> None:
+        """Saved like an incident, so the heartbeat stops when incidents cannot be saved."""
+        with self._transaction() as db:
+            db.execute("DELETE FROM heartbeat")
+            db.execute("INSERT INTO heartbeat VALUES (?)", (at,))
+
+    def last_beat(self) -> str:
+        with self._transaction() as db:
+            return db.execute("SELECT at FROM heartbeat").fetchone()[0]
+
     def checked_until(self, at: float | None = None) -> float | None:
         """Up to when the history of Prometheus was read. Give a time to change it."""
         with self._transaction() as db:
@@ -175,15 +187,25 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _refuses_token(error: urllib.error.HTTPError, kind: str) -> bool:
+    if error.code == 403:  # also the answer to too many requests
+        headers = error.headers
+        return "Retry-After" not in headers and headers.get("X-RateLimit-Remaining") != "0"
+    # 404 is the answer to a token without access to this repository.
+    return error.code == 401 or (error.code == 404 and kind == "read")
+
+
 class GitHub:
     def __init__(
         self,
         url: str,
         repository: str,
         token_file: Path,
-        on_rejected: Callable[[], object] = lambda: None,
+        on_rejected: Callable[[], bool] = lambda: True,
     ):
-        self.rejected = False
+        """`on_rejected` is called again at each check of the token until it returns True."""
+        self._refused: set[str] = set()
+        self._told = False
         self._on_rejected = on_rejected
         self._issues = f"{url}/repos/{repository}/issues"
         self._token_file = token_file
@@ -203,24 +225,32 @@ class GitHub:
                 "User-Agent": "ticket-sales-incident-bot",
             },
         )
-        with self._opener.open(request, timeout=10) as reply:
-            return json.load(reply)
+        kind = "read" if method == "GET" else "write"
+        try:
+            with self._opener.open(request, timeout=10) as reply:
+                answer = json.load(reply)
+        except urllib.error.HTTPError as error:
+            if _refuses_token(error, kind):
+                self._refused.add(kind)
+            raise
+        self._refused -= {kind, "read"}
+        return answer
+
+    @property
+    def rejected(self) -> bool:
+        return bool(self._refused)
 
     def check_token(self) -> None:
-        """Set `rejected`. Only an answer about the token changes it, not an outage."""
+        """Try to read. A token that can read but not write shows only when an issue is written."""
         try:
             self._call("GET", f"{self._issues}?per_page=1")
-        except urllib.error.HTTPError as error:
-            # 403 and 404 are the answers to a token without access to this repository.
-            if error.code not in (401, 403, 404) or self.rejected:
-                return
-            self.rejected = True
-            log.error("GitHub rejects the token: %s", error.code)
-            self._on_rejected()
         except Exception as error:
-            log.warning("cannot check the token: %s", type(error).__name__)
-        else:
-            self.rejected = False
+            code = getattr(error, "code", "")
+            log.warning("cannot check the token: %s %s", type(error).__name__, code)
+        if not self.rejected:
+            self._told = False
+        elif not self._told:
+            self._told = self._on_rejected()
 
     def write(self, incident: Incident) -> int:
         """Make the issue match the incident. Doing it twice changes nothing."""
@@ -334,6 +364,8 @@ def receive(store: Store, body: bytes) -> None:
     """Save one Alertmanager webhook. It holds the firing alerts with one name."""
     alerts = json.loads(body)["alerts"]
     name = alerts[0]["labels"]["alertname"]
+    if not re.fullmatch(r"\w+", name):  # it becomes part of a query
+        raise ValueError("not the name of an alert")
     store.firing(
         name,
         alerts[0]["labels"]["severity"],
@@ -346,8 +378,8 @@ def _seconds(time_text: str) -> float:
     return datetime.fromisoformat(time_text).timestamp()
 
 
-# From a query, a start and an end to the labels and the sample times of each series.
-History = Callable[[str, float, float], Iterable[tuple[dict[str, str], Iterable[float]]]]
+# From a query, a start, an end and a step to the labels and the sample times of each series.
+History = Callable[[str, float, float, int], Iterable[tuple[dict[str, str], Iterable[float]]]]
 
 
 def close_cleared(store: Store, history: History, now: float) -> None:
@@ -361,9 +393,11 @@ def close_cleared(store: Store, history: History, now: float) -> None:
         severity = ""
         # Ends exactly now. The pending state counts too: after a restart of Prometheus an alert
         # that never cleared is pending again.
-        start = now - min((now - started) // HISTORY_STEP, 5_760) * HISTORY_STEP
+        # Prometheus returns at most 11,000 points, so a long incident is read in longer steps.
+        step = HISTORY_STEP * (1 + int((now - started) // 86_400))
+        start = now - (now - started) // step * step
         query = f'ALERTS{{alertname=~"{alert}|{ALWAYS_FIRING}"}}'
-        for labels, seen in history(query, start, now):
+        for labels, seen in history(query, start, now, step):
             if labels["alertname"] == ALWAYS_FIRING:
                 times["beats"].update(seen)
             else:
@@ -373,7 +407,7 @@ def close_cleared(store: Store, history: History, now: float) -> None:
         last, away = started, 0
         for at in sorted(there | times["beats"]):
             # Without a heartbeat Prometheus was down, and that says nothing about the alert.
-            last, away = (at, 0) if at in there else (last, away + HISTORY_STEP)
+            last, away = (at, 0) if at in there else (last, away + step)
             if away > AWAY:
                 store.resolved(alert, last)
                 again = min((at for at in times["firing"] if at > last), default=None)
@@ -393,7 +427,7 @@ def catch_up(store: Store, history: History, now: float) -> None:
         return
     start = max(start, now - 86_400)  # Prometheus returns at most 11,000 points
     times: defaultdict[tuple[str, str], set[float]] = defaultdict(set)
-    for labels, seen in history(HISTORY, start, now):
+    for labels, seen in history(HISTORY, start, now, HISTORY_STEP):
         times[labels["alertname"], labels["severity"]].update(seen)
     # A recent alert may still be on its way from Alertmanager.
     settled = now - 120
@@ -412,10 +446,10 @@ def catch_up(store: Store, history: History, now: float) -> None:
 
 
 def prometheus_history(url: str) -> History:
-    def read(query: str, start: float, end: float) -> list[tuple[dict[str, str], list[float]]]:
-        query = urllib.parse.urlencode(
-            {"query": query, "start": start, "end": end, "step": HISTORY_STEP}
-        )
+    def read(
+        query: str, start: float, end: float, step: int
+    ) -> list[tuple[dict[str, str], list[float]]]:
+        query = urllib.parse.urlencode({"query": query, "start": start, "end": end, "step": step})
         with urllib.request.urlopen(f"{url}/api/v1/query_range?{query}", timeout=20) as reply:  # noqa: S310
             result = json.load(reply)["data"]["result"]
         return [(series["metric"], [at for at, _ in series["values"]]) for series in result]
@@ -428,18 +462,17 @@ def run_bot(stopping: threading.Event) -> None:
     # One file for each repository, because issue numbers mean nothing in another one.
     store = Store(Path(env["DATA_DIR"], env["GITHUB_REPOSITORY"].replace("/", "_") + ".db"))
     github = _github()
-    last_beat: list[str] = []
 
     def alerts(body: bytes) -> None:
         first = json.loads(body)["alerts"][0]
         if first["labels"]["alertname"] == ALWAYS_FIRING:
-            last_beat[:] = [first["annotations"]["at"]]
+            store.beat(first["annotations"]["at"])
         else:
             receive(store, body)
 
     routes = {
         "/healthz": lambda: b"ok",
-        "/heartbeat": lambda: last_beat[0].encode(),
+        "/heartbeat": lambda: store.last_beat().encode(),
         "/metrics": lambda: (
             b"# TYPE incident_bot_github_rejected gauge\n"
             b"incident_bot_github_rejected %d\n" % github.rejected
@@ -454,13 +487,13 @@ def run_bot(stopping: threading.Event) -> None:
                 history = prometheus_history(env["PROMETHEUS_URL"])
                 close_cleared(store, history, time.time())
                 catch_up(store, history, time.time())
-            except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+            except Exception as error:
                 log.warning("cannot read the history of Prometheus: %s", error)
             if stopping.wait(HISTORY_STEP):
                 return
 
 
-def _github(on_rejected: Callable[[], object] = lambda: None) -> GitHub:
+def _github(on_rejected: Callable[[], bool] = lambda: True) -> GitHub:
     return GitHub(
         os.environ.get("GITHUB_API", "https://api.github.com"),
         os.environ["GITHUB_REPOSITORY"],
@@ -480,7 +513,7 @@ def outside_check(
     """Report an incident while the newest heartbeat is older than the limit."""
     name = "MonitoringDown"
     newest = 0.0
-    previous = clock()
+    began = previous = clock()
     patience = previous + limit
     while True:
         try:
@@ -496,7 +529,7 @@ def outside_check(
             store.resolved(name, newest)
         elif now > patience and name not in store.open():
             summary = "No heartbeat from Prometheus, Alertmanager and the incident bot"
-            store.firing(name, "sev2", summary, newest or now)
+            store.firing(name, "sev2", summary, newest or began)
         if stopping.wait(every):
             return
 
@@ -509,8 +542,8 @@ def cluster_heartbeat() -> float:
     return float(reply.stdout)
 
 
-def notify_rejected() -> None:
-    """A desktop notification. It stays until it is closed."""
+def notify_rejected() -> bool:
+    """A desktop notification. It stays until it is closed. False if the desktop is not ready."""
     command = [
         "notify-send", "--urgency=critical", "--app-name=ticket-sales",
         "GitHub rejects the incident token",
@@ -520,6 +553,8 @@ def notify_rejected() -> None:
         subprocess.run(command, check=True, timeout=10)  # noqa: S603
     except (OSError, subprocess.SubprocessError) as error:
         log.error("no desktop notification: %s", type(error).__name__)
+        return False
+    return True
 
 
 def run_outside_check(stopping: threading.Event) -> None:
