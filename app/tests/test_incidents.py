@@ -197,12 +197,12 @@ def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
 
 
 def test_a_missed_alert_soon_after_a_known_one_is_its_own_incident(store):
-    store.checked_until(NOW - 10)
     receive(store, webhook(("firing", NOW, None), name="ApiDown"))
     receive(store, webhook(("resolved", NOW, NOW + 60), name="ApiDown"))
     labels = {"alertname": "ApiDown", "severity": "sev1"}
-    samples = [*range(NOW + 5, NOW + 60, 15), NOW + 110]  # the second lasted for one sample
-    catch_up(store, lambda *_: [(labels, samples)], now=NOW + 1000)
+    # This part of the history begins with one sample just after the end of the first alert.
+    store.checked_until(NOW + 65)
+    catch_up(store, lambda *_: [(labels, [NOW + 70, NOW + 110])], now=NOW + 1000)
     assert [(int(i.started), int(i.ended)) for i in store.unsent()] == [
         (NOW, NOW + 60),
         (NOW + 110, NOW + 110),
@@ -241,10 +241,8 @@ def test_outside_check_opens_one_issue_and_closes_it(store, github, token, monke
     assert len(github.issues) == 1
 
 
-def test_outside_check_waits_after_the_laptop_wakes_up(store):
-    """The heartbeat looks old right after sleep, although nothing is wrong."""
-    # Pairs of the time and the newest heartbeat. The laptop slept for 8,000 seconds.
-    polls = [(0, 0), (15, 0), (8015, 0), (8030, 0), (8045, 8040)]
+def poll(store, polls):
+    """Run the outside check on pairs of the time and the newest heartbeat."""
     times, beats = iter([0, *(at for at, _ in polls)]), iter(beat for _, beat in polls)
     left = iter(polls[1:])
 
@@ -253,7 +251,19 @@ def test_outside_check_waits_after_the_laptop_wakes_up(store):
             return next(left, None) is None
 
     outside_check(store, lambda: NOW + next(beats), Stopping(), clock=lambda: NOW + next(times))
+
+
+def test_outside_check_waits_after_the_laptop_wakes_up(store):
+    """The heartbeat looks old right after sleep, although nothing is wrong."""
+    poll(store, [(0, 0), (15, 0), (8015, 0), (8030, 0), (8045, 8040)])  # 8,000 seconds of sleep
     assert store.unsent() == []
+
+
+def test_monitoring_that_stops_again_at_once_is_a_second_incident(store):
+    beats = {0: 0, 300: 280, 600: 590}  # each heartbeat is the last one for a while
+    newest = lambda at: max(beat for since, beat in beats.items() if since <= at)  # noqa: E731
+    poll(store, [(at, newest(at)) for at in range(0, 616, 15)])
+    assert [(i.started - NOW, i.ended - NOW) for i in store.unsent()] == [(0, 280), (280, 590)]
 
 
 def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):

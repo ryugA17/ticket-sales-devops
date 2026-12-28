@@ -125,14 +125,17 @@ class Store:
             return db.execute(query, (alert,)).fetchone() is not None
 
     def missed(self, alert: str, severity: str, started: float, ended: float) -> None:
-        """Add an incident that is over, unless a known one overlaps it."""
+        """Add an incident that is over, unless a known one overlaps it.
+
+        Prometheus may show an alert for one more step after the end that it reported.
+        """
         with self._transaction() as db:
             db.execute(
                 "INSERT INTO incidents (alert, severity, summary, started, ended)"
                 " SELECT ?, ?, 'Found later in the history of Prometheus', ?, ?"
                 " WHERE NOT EXISTS (SELECT 1 FROM incidents WHERE alert = ?"
-                " AND started <= ? AND coalesce(ended, ?) >= ?)",
-                (alert, severity, started, ended, alert, ended, ended, started),
+                " AND started <= ? AND coalesce(ended, ?) + ? >= ?)",
+                (alert, severity, started, ended, alert, ended, ended, HISTORY_STEP, started),
             )
 
     def unsent(self) -> list[Incident]:
@@ -407,14 +410,14 @@ def outside_check(
         try:
             newest = max(newest, heartbeat())
         except Exception as error:
-            log.warning("no heartbeat: %s", type(error).__name__)
+            log.warning("no heartbeat: %s %s", error, getattr(error, "stderr", None) or "")
         now = clock()
         if now - previous > every + 60:
             # The laptop slept. The cluster needs a moment to send a new heartbeat.
             patience = now + limit
         previous = now
         if now - newest < limit:
-            store.resolved(name, now)
+            store.resolved(name, newest)
         elif now > patience and not store.is_open(name):
             summary = "No heartbeat from Prometheus, Alertmanager and the incident bot"
             store.firing(name, "sev2", summary, newest or now)
@@ -425,7 +428,7 @@ def outside_check(
 def cluster_heartbeat() -> float:
     """Through the Kubernetes API, so that nothing in the cluster needs an open port."""
     path = "/api/v1/namespaces/default/services/incident-bot:http/proxy/heartbeat"
-    command = ["kubectl", "--context", "kind-tickets", "--request-timeout=8s", "get", "--raw", path]
+    command = ["kubectl", "--context", "kind-tickets", "get", "--raw", path]
     reply = subprocess.run(command, check=True, capture_output=True, text=True, timeout=12)  # noqa: S603
     return float(reply.stdout)
 

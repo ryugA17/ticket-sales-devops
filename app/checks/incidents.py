@@ -1,6 +1,7 @@
 """Real faults become GitHub issues, also when GitHub, the bot or Prometheus stops.
 
 uv run python -u checks/incidents.py           every case, with a fake GitHub on this machine
+uv run python -u checks/incidents.py --prometheus  only the last case
 uv run python -u checks/incidents.py --github  two incidents in the real repository
 """
 
@@ -23,6 +24,8 @@ from traffic import Traffic
 
 sys.path.append(str(ROOT / "app" / "tests"))
 from fake_github import FakeGitHub
+
+from tickets.incidents import cluster_heartbeat
 
 LIMIT = 420
 TARGET_SECONDS = 60  # from alert to issue
@@ -181,6 +184,13 @@ def repeating_alert(prom: Prometheus, issues: Issues) -> Iterator[None]:
 
 @contextmanager
 def outside_check(**env: str) -> Iterator[None]:
+    def beating() -> bool:
+        try:
+            return cluster_heartbeat() > 0
+        except subprocess.CalledProcessError:
+            return False
+
+    wait("the first heartbeat after the bot started", beating)
     with tempfile.TemporaryDirectory() as folder, Path(folder, "log").open("w+") as log:
         process = subprocess.Popen(
             ["tickets", "outside-check"],
@@ -188,8 +198,13 @@ def outside_check(**env: str) -> Iterator[None]:
             stderr=log,
         )
         try:
-            time.sleep(30)
+            # A check that never gets a heartbeat would report an incident as well.
+            time.sleep(200)
+            assert not Path(folder, "log").read_text(), "the check has a problem without a fault"
             yield
+        except AssertionError:
+            print(Path(folder, "log").read_text())
+            raise
         finally:
             process.terminate()
             process.wait(timeout=30)
@@ -258,13 +273,14 @@ def with_a_fake_github() -> None:
             f"incidentBot.repository={repository}",
             "incidentBot.tokenSecret=fake-github",
         )
-        with prometheus() as prom:
-            assert not prom.firing(), f"already firing: {prom.firing()}"
-            fault = WrongSeatCount(prom)
-            with repeating_alert(prom, issues):
-                normal_incident(prom, issues)
-                github_down(prom, issues, github, fault)
-                bot_down(prom, issues, fault)
+        if "--prometheus" not in sys.argv:
+            with prometheus() as prom:
+                assert not prom.firing(), f"already firing: {prom.firing()}"
+                fault = WrongSeatCount(prom)
+                with repeating_alert(prom, issues):
+                    normal_incident(prom, issues)
+                    github_down(prom, issues, github, fault)
+                    bot_down(prom, issues, fault)
         with tempfile.NamedTemporaryFile("w") as file:
             file.write(token)
             file.flush()
@@ -280,7 +296,7 @@ def with_a_fake_github() -> None:
     print("issues:", sorted(i["title"] for i in github.issues))
     # Workers, the crashing pod, three seat faults and Prometheus. The stopped workers also raise
     # MonitoringDataMissing, which belongs to the same incident and must not open another issue.
-    assert len(github.issues) == 6
+    assert len(github.issues) == (1 if "--prometheus" in sys.argv else 6)
     assert all(issue["state"] == "closed" for issue in github.issues)
 
 
