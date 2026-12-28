@@ -1,6 +1,6 @@
 # MonitoringDataMissing
 
-**SEV2.** Prometheus gets no data from the source named in the alert. Alerts that need this source cannot fire.
+**SEV2.** Prometheus gets no data from the source named in the alert. Alerts that need this source cannot fire. It also fires when every worker or every API pod is stopped. If ApiDown or OrderBacklog is active too, start with that one.
 
 ## Check
 
