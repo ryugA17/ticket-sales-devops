@@ -18,6 +18,10 @@ random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 k get secret tickets-db >/dev/null 2>&1 ||
   k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
 
+# Helm was killed halfway, which locks the release.
+if [[ $(helm status tickets 2>/dev/null) =~ STATUS:\ pending-(upgrade|rollback) ]]; then
+  helm rollback tickets --timeout 3m
+fi
 if helm get values tickets 2>/dev/null | grep -q 'repository: check/'; then
   echo "A check was stopped before it could clean up. Its faults must not become real issues."
   k delete secret/github-token configmap/incident-bot-ready --ignore-not-found
