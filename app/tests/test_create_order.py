@@ -1,9 +1,59 @@
+import select
+import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
-from conftest import wait_until
+from conftest import SERVER_URL, wait_until
+from fastapi.testclient import TestClient
+from psycopg import conninfo
 
 from tickets import orders
+from tickets.api import create_app
+from tickets.config import Settings
+
+
+@contextmanager
+def drop_first_commit(arrives: bool):
+    """A proxy in front of Postgres that cuts the first connection that sends a COMMIT.
+
+    The COMMIT is either delivered first, so that only its reply is lost, or never delivered.
+    """
+    target = conninfo.conninfo_to_dict(SERVER_URL)
+    server = socket.create_server(("127.0.0.1", 0))
+    dropped = threading.Event()
+
+    def serve(client):
+        with client, socket.create_connection((target["host"], int(target["port"]))) as database:
+            while True:
+                for ready in select.select([client, database], [], [])[0]:
+                    try:
+                        data = ready.recv(65536)
+                    except ConnectionResetError:
+                        return
+                    if not data:
+                        return
+                    if ready is client and b"COMMIT" in data and not dropped.is_set():
+                        dropped.set()
+                        if arrives:
+                            database.sendall(data)
+                            database.recv(65536)  # Postgres has committed when it replies
+                        return
+                    (database if ready is client else client).sendall(data)
+
+    def accept():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(client,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    yield server.getsockname()[1]
+    assert dropped.is_set()
+    server.close()
 
 
 def reserved(db, event_id):
@@ -111,11 +161,96 @@ def test_commit_does_not_wait_for_the_api_while_the_row_is_locked(connect, new_e
         conn.pgconn.untrace()
 
     messages = (tmp_path / "trace").read_text().splitlines()
-    update = next(n for n, line in enumerate(messages) if '"UPDATE events' in line)
+    update = next(n for n, line in enumerate(messages) if "UPDATE events" in line)
     commit = next(n for n, line in enumerate(messages) if "COMMIT" in line)
     # Each line has a time, then F for a message to Postgres or B for one from it.
     assert update <= commit
     assert not [line for line in messages[update:commit] if line.split("\t")[1] == "B"]
+
+
+@pytest.fixture
+def broken_seat_update(db):
+    """Make every UPDATE of an event run one PL/pgSQL statement instead."""
+
+    def _break(statement):
+        db.execute(
+            "CREATE FUNCTION broken() RETURNS trigger LANGUAGE plpgsql"
+            f" AS $$ BEGIN {statement}; END $$"
+        )
+        db.execute(
+            "CREATE TRIGGER broken BEFORE UPDATE ON events FOR EACH ROW EXECUTE FUNCTION broken()"
+        )
+
+    yield _break
+    db.execute("DROP FUNCTION IF EXISTS broken CASCADE")
+
+
+@pytest.mark.parametrize(
+    ("statement", "status"),
+    [
+        pytest.param("RETURN NULL", 500, id="no row changes"),
+        pytest.param(
+            "RAISE check_violation USING CONSTRAINT = 'another_rule'", 500, id="another constraint"
+        ),
+        pytest.param("RAISE unique_violation", 500, id="another error"),
+        pytest.param("RAISE lock_not_available", 503, id="database unavailable"),
+        pytest.param(
+            "RAISE check_violation USING CONSTRAINT = 'never_oversold'", 409, id="sold out"
+        ),
+    ],
+)
+def test_failed_seat_update_undoes_the_order_and_leaves_a_clean_connection(
+    db, database_url, new_event, broken_seat_update, statement, status
+):
+    event = new_event(capacity=5)
+    app = create_app(Settings(database_url=database_url, pool_size=1))
+    body, key = {"event_id": event, "user_id": "ana"}, {"Idempotency-Key": "k1"}
+    sessions = (
+        "SELECT pid, state FROM pg_stat_activity"
+        " WHERE datname = current_database() AND pid <> pg_backend_pid() ORDER BY pid"
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        wait_until(lambda: len(db.execute(sessions).fetchall()) == 2)  # orders and readiness
+        before = db.execute(sessions).fetchall()
+        broken_seat_update(statement)
+        assert client.post("/orders", json=body, headers=key).status_code == status
+        assert order_count(db) == reserved(db, event) == 0
+
+        # The same connection is back in the pool, with no transaction left open.
+        assert db.execute(sessions).fetchall() == before
+        assert {state for _, state in before} == {"idle"}
+        db.execute("DROP FUNCTION broken CASCADE")
+        assert client.post("/orders", json=body, headers=key).status_code == 201
+        assert db.execute(sessions).fetchall() == before
+    assert order_count(db) == reserved(db, event) == 1
+
+
+@pytest.mark.parametrize(
+    ("commit_arrives", "stored", "retry_status"),
+    [
+        pytest.param(True, 1, 200, id="only the reply is lost"),
+        pytest.param(False, 0, 201, id="COMMIT never arrives"),
+    ],
+)
+def test_retry_after_the_connection_drops_during_commit(
+    db, database_url, new_event, commit_arrives, stored, retry_status
+):
+    event = new_event(capacity=5)
+    body, key = {"event_id": event, "user_id": "ana"}, {"Idempotency-Key": "k1"}
+    with drop_first_commit(commit_arrives) as port:
+        url = conninfo.make_conninfo(database_url, port=port, sslmode="disable")
+        with TestClient(create_app(Settings(database_url=url))) as client:
+            assert client.post("/orders", json=body, headers=key).status_code == 503
+            wait_until(lambda: order_count(db) == stored)
+            original = db.execute("SELECT id::text FROM orders").fetchall()
+
+            retry = client.post("/orders", json=body, headers=key)
+
+            assert retry.status_code == retry_status
+            again = client.post("/orders", json=body, headers=key)
+            assert (again.status_code, again.json()) == (200, retry.json())
+    assert original in ([], [(retry.json()["id"],)])
+    assert order_count(db) == reserved(db, event) == 1
 
 
 def test_parallel_buyers_never_oversell(buy, db, new_event):

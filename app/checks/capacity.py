@@ -68,6 +68,13 @@ def free_mb() -> int:
     raise RuntimeError("no MemAvailable")
 
 
+def swapped_mb() -> float:
+    """Memory moved to and from the swap area since the laptop started."""
+    lines = Path("/proc/vmstat").read_text().splitlines()
+    pages = sum(int(line.split()[1]) for line in lines if line.startswith(("pswpin ", "pswpout ")))
+    return pages * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+
 def laptop_cpu() -> tuple[int, int]:
     """Busy and total CPU ticks of the whole laptop."""
     ticks = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
@@ -157,11 +164,13 @@ def step(
         try:
             time.sleep(RAMP_SECONDS)
             busy, total = laptop_cpu()
+            swapped = swapped_mb()
             with watching(read, every=1) as samples:
                 time.sleep(seconds - 3)
             busy, total = (
                 after - before for after, before in zip(laptop_cpu(), (busy, total), strict=True)
             )
+            swapped = swapped_mb() - swapped
             window = min(seconds - 5, 120)
             pods = pod_cpu(prom, window)
             server_p95 = prom.number(
@@ -224,7 +233,7 @@ def step(
         f"   database sessions busy or waiting, average: {average}\n"
         f"   Locust: busiest process {busiest:.0%} of one core, all {all_locust:.1f} cores\n"
         f"   laptop: {busy / total:.0%} of all CPU time busy, "
-        f"least free memory {min(s.free_mb for s in samples)} MB,"
+        f"least free memory {min(s.free_mb for s in samples)} MB, swapped {swapped:.0f} MB,"
         f" most ports in use {ports} of {PORTS}"
     )
     time.sleep(16)

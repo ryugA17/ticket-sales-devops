@@ -74,7 +74,7 @@ def report(log: str) -> None:
             commits.append(ms)
             idle.append(max(0, held[-1] - ms))
             session.clear()
-        elif not sql.startswith("UPDATE events SET reserved = reserved + 1"):
+        elif "UPDATE events SET reserved = reserved + 1" not in sql:
             pass
         elif "COMMIT" in sql:
             together.append(ms)

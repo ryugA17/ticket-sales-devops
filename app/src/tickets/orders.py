@@ -59,11 +59,13 @@ def _change_reserved_and_commit(conn: Connection, event_id: int, change: int) ->
     """Every order of one event needs the row of that event, so it is locked only for this.
 
     Both statements go to Postgres in one message, so the row is not locked while the API reads
-    an answer. If the UPDATE fails, Postgres skips the COMMIT. One message with two statements
-    cannot have parameters. The format :d accepts nothing but whole numbers.
+    an answer. If the first statement fails, Postgres skips the COMMIT. It fails with a division
+    by zero if the UPDATE changes no row. One message with two statements cannot have parameters.
+    The format :d accepts nothing but whole numbers.
     """
     conn.execute(
-        f"UPDATE events SET reserved = reserved + {change:d} WHERE id = {event_id:d}; COMMIT"  # noqa: S608
+        f"WITH changed AS (UPDATE events SET reserved = reserved + {change:d}"  # noqa: S608
+        f" WHERE id = {event_id:d} RETURNING id) SELECT 1 / count(*) FROM changed; COMMIT"
     )
 
 
@@ -96,7 +98,9 @@ def create_order(conn: Connection, event_id: int, user_id: str, key: str) -> tup
                 ).fetchone()
     except ForeignKeyViolation:
         raise EventNotFound from None
-    except CheckViolation:
+    except CheckViolation as error:
+        if error.diag.constraint_name != "never_oversold":
+            raise
         raise SoldOut from None
     if (existing.event_id, existing.user_id) != (event_id, user_id):
         raise KeyReused
