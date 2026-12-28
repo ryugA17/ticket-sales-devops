@@ -36,9 +36,7 @@ def refuse_outside_check() -> None:
 @contextmanager
 def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     """The fake GitHub and the name of the repository in it."""
-    # A closed terminal or a `kill` must clean up as well.
-    for name in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, _stop)
+    clean_up_when_stopped()
     normal = cluster.values("incidentBot")
     if normal["repository"].startswith("check/"):
         sys.exit("An earlier check left the bot on a fake GitHub. Run `make up` first.")
@@ -79,6 +77,12 @@ def forget_faults(cluster: Cluster, repository: str, *also_saved: str) -> None:
     cluster.kubectl(
         "exec", "deploy/incident-bot", "--", "python", "-c", FORGET, repository, *also_saved
     )
+
+
+def clean_up_when_stopped() -> None:
+    """A closed terminal or a `kill` must run the `finally` blocks as well."""
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, _stop)
 
 
 def _stop(*_: object) -> None:

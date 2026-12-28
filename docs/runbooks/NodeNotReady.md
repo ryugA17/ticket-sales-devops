@@ -10,7 +10,9 @@
 ## Mitigate
 
 1. Start the node again: `docker start <node>`.
-2. If it is the `infra` node, Postgres and monitoring are down with it. Its data cannot move to another node, so bring this node back first.
+2. Wait for it: `kubectl wait --for=condition=Ready nodes --all --timeout=180s`.
+3. Pods do not move back by themselves, so the next lost node could take all of them. Spread them again: `kubectl rollout restart deploy/api deploy/worker`.
+4. If it is the `infra` node, Postgres and monitoring are down with it. Its data cannot move to another node, so bring this node back first.
 
 ## Roll back
 

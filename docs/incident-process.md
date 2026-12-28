@@ -55,6 +55,15 @@ If you delete an issue on GitHub, the bot leaves it deleted.
 
 The checks that cause faults or an overload, such as `make alerts` and `make capacity`, send the bot to a fake GitHub while they run. They open no real issue. If one is killed, run `make up`. `make incidents` refuses to start while the outside check runs. Other tests that stop part of the system for longer, such as a drill, do open issues.
 
+## Drills
+
+A drill causes a real fault during sales and is repaired with the runbook only. The reports are in [incidents](incidents).
+
+- `make drill NAME=bad-release` runs a whole drill and prints the times. The other names are `connections`, `worker-stop` and `node-lost`. It opens a real issue. Add `ARGS=--fake` for a rehearsal with a fake GitHub.
+- `make fault NAME=worker-stop` only starts the fault, so that you can repair it by hand. It also opens a real issue.
+- `make fault-clear` puts everything back, also after a drill that stopped halfway.
+- `make drain` empties an app node during sales, to test the disruption budget. It opens no issue.
+
 ## Set up
 
 1. Create a token on GitHub: your picture, *Settings*, *Developer settings*, *Personal access tokens*, *Fine-grained tokens*, *Generate new token*.
