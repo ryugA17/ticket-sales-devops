@@ -1,7 +1,8 @@
 """How long an order holds its event's row, and what it does in that time.
 
 Postgres logs every statement of a small sample of transactions. The row is locked when the
-seat UPDATE ends, and free again when COMMIT ends.
+seat UPDATE ends, and free again when COMMIT ends. When both arrive in one message, Postgres
+logs one time for both. It includes the wait for the row, so the row is held for less than that.
 
     uv run --group load python -u checks/lock_time.py 3000 4000
 """
@@ -60,7 +61,7 @@ def following_the_log() -> Iterator[Callable[[], str]]:
 def report(log: str) -> None:
     """Times in ms. The log has a clock of 1 ms and durations of 1 microsecond."""
     sessions = defaultdict(dict)
-    waits, idle, commits, held = [], [], [], []
+    waits, idle, commits, held, together = [], [], [], [], []
     for line in log.splitlines():
         if not (found := LINE.match(line)):
             continue
@@ -68,27 +69,35 @@ def report(log: str) -> None:
         end, ms, session = float(at) * 1000, float(ms), sessions[pid]
         if sql.startswith("BEGIN"):
             session.clear()
-        elif kind == "execute" and sql.startswith("UPDATE events SET reserved = reserved + 1"):
-            session["update"] = end
-            waits.append(ms)
         elif sql.startswith("COMMIT") and kind in ("execute", "statement") and "update" in session:
             held.append(end - session["update"])
             commits.append(ms)
             idle.append(max(0, held[-1] - ms))
             session.clear()
-    print(f"   sampled orders: {len(held)}, times in ms")
+        elif not sql.startswith("UPDATE events SET reserved = reserved + 1"):
+            pass
+        elif "COMMIT" in sql:
+            together.append(ms)
+        elif kind == "execute":
+            session["update"] = end
+            waits.append(ms)
+    print(f"   sampled orders: {len(held) + len(together)}, times in ms")
     for name, values in (
         ("seat UPDATE, waiting for the row included", waits),
         ("row held, from the end of UPDATE to the end of COMMIT", held),
         ("  of that, Postgres waits for the API to send COMMIT", idle),
         ("  of that, COMMIT writes to disk", commits),
+        ("wait for the row, seat UPDATE and COMMIT in one message", together),
     ):
+        if not values:
+            continue
         cuts = statistics.quantiles(values, n=100)
         print(
             f"   {name:<56} mean {statistics.mean(values):6.2f}, p50 {cuts[49]:6.2f},"
             f" p95 {cuts[94]:6.2f}"
         )
-    print(f"   so one row allows at most {1000 / statistics.mean(held):.0f} orders/s")
+    if held:
+        print(f"   so one row allows at most {1000 / statistics.mean(held):.0f} orders/s")
 
 
 if __name__ == "__main__":

@@ -112,9 +112,9 @@ def test_commit_does_not_wait_for_the_api_while_the_row_is_locked(connect, new_e
 
     messages = (tmp_path / "trace").read_text().splitlines()
     update = next(n for n, line in enumerate(messages) if '"UPDATE events' in line)
-    commit = next(n for n, line in enumerate(messages) if '"COMMIT"' in line)
+    commit = next(n for n, line in enumerate(messages) if "COMMIT" in line)
     # Each line has a time, then F for a message to Postgres or B for one from it.
-    assert update < commit
+    assert update <= commit
     assert not [line for line in messages[update:commit] if line.split("\t")[1] == "B"]
 
 
