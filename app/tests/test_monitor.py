@@ -1,4 +1,5 @@
 import httpx
+import psycopg
 import pytest
 from conftest import wait_until
 
@@ -56,6 +57,30 @@ def test_backlog_and_connections(buy, db, new_event, scrape):
     assert 40 <= value(text, "tickets_oldest_pending_order_seconds") < 50
     assert value(text, "tickets_database_connections") >= 1
     assert value(text, "tickets_database_max_connections") == 100
+
+
+def test_still_reports_when_every_connection_is_taken(db, scrape):
+    assert scrape().status_code == 200
+    taken = []
+    try:
+        with pytest.raises(psycopg.OperationalError, match="too many clients"):
+            while True:
+                taken.append(psycopg.connect(db.info.dsn, password=db.info.password))
+        response = scrape()
+        assert response.status_code == 200
+        assert value(response.text, "tickets_database_connections") >= 95
+    finally:
+        for conn in taken:
+            conn.close()
+
+
+def test_connects_again_after_it_lost_the_database(db, scrape):
+    assert scrape().status_code == 200
+    db.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+        " WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"
+    )
+    assert scrape().status_code == 200
 
 
 def test_worker_counts_finished_payments(buy, db, new_event, start):

@@ -426,3 +426,24 @@ tests:
       - eval_time: 5m
         alertname: GitHubTokenRejected
         exp_alerts: []
+  - name: the database connections run out
+    interval: 15s
+    input_series:
+      - series: 'tickets_database_connections'
+        values: '45x7 90x8 97x7 45x20'
+      - series: 'tickets_database_max_connections'
+        values: '100x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DatabaseConnectionsHigh
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: DatabaseConnectionsHigh
+        exp_alerts:
+          - exp_labels: {severity: "sev2"}
+            exp_annotations:
+              summary: "97% of the database connections are in use"
+              runbook_url: https://github.com/ryugA17/ticket-sales-devops/blob/main/docs/runbooks/DatabaseConnectionsHigh.md
+      - eval_time: 8m
+        alertname: DatabaseConnectionsHigh
+        exp_alerts: []
