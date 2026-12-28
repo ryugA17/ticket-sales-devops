@@ -126,7 +126,7 @@ The monitoring pods use 1,064 MiB of the last figure. Grafana is the largest wit
 
 Everything runs on one laptop: Intel i7-13700HX, 24 threads, 15 GB of memory. The cluster, the monitoring and Locust share it.
 
-**How it is measured.** A Locust user opens an event, buys a ticket and looks at the order, with a random 1 to 3 seconds between actions. No request is retried. A step passes when p95 for `POST /orders` is below 500 ms, at most 0.5% of requests fail, and no order stays pending for 30 seconds. Users are raised in steps of 1,000, so the true limit lies between the last pass and the first miss. Each step at the limit was held for 5 minutes, once. Run it with `make capacity`.
+**How it is measured.** A Locust user opens an event, buys a ticket and looks at the order, with a random 1 to 3 seconds between actions. No request is retried. A step passes when p95 for `POST /orders` is below 500 ms, at most 0.5% of requests fail, and no order stays pending for 30 seconds. Users are raised in steps of 1,000, so the true limit lies between the last pass and the first miss. Each step at the limit was held for 5 minutes. The first table is from one run each, and the highest passing loads were then repeated three times. Run it with `make capacity`.
 
 **Highest load that passed**
 
@@ -150,6 +150,15 @@ Everything runs on one laptop: Intel i7-13700HX, 24 threads, 15 GB of memory. Th
 
 With 6,000 users and 100 events, a one-minute step missed the target with p95 1,300 ms. It ran before the scaling threshold was lowered, with the same 6 pods.
 
+**The highest passing loads, three times each** on the reviewed code, 5 minutes per run. No request failed, no order was lost, nothing sold out and no alert fired in any of the six runs.
+
+| Test | Users | p95 of each run | Median p95 | Median orders/s |
+| --- | --- | --- | --- | --- |
+| 100 events | 5,000 | 370, 480, 380 ms | 380 ms | 783 |
+| One hot event | 3,000 | 63, 67, 65 ms | 65 ms | 497 |
+
+5,000 users is close to the limit of 500 ms. An earlier 5-minute run that started with 2 pods, and with the slower first scaling threshold, missed it with p95 1,400 ms. These runs started after one minute at a lower load.
+
 **What limits it**
 
 - **Before: the API pods.** One pod is one Python process, which uses about one core and no more, although its limit is 2. Both pods sat at 1.0 to 1.1 cores while Postgres used 0.7 of its 4. Adding pods moved the limit, which confirms it.
@@ -161,7 +170,20 @@ With 6,000 users and 100 events, a one-minute step missed the target with p95 1,
 
 **A sudden jump** from 0 to 4,000 users in 20 seconds, with `make autoscale`. Pods went from 2 to 6 in 47 seconds, and back to 2 about two minutes after the load ended. While pods were missing, buyers waited: p95 over the 150 seconds was 880 ms, which misses the target. 0 of 277,026 requests failed and no order was lost. With the first threshold of 600m CPU it took 137 seconds, because buyers keep their connections and new pods stay idle at first. The threshold is now 400m.
 
-**Selling out.** 1,500 users, one event with 8,000 seats. 22,326 orders sent, 8,000 accepted, 14,326 sold out (409), 0 failed, 0 lost. Seats taken: 8,000 of 8,000. p95 was 54 ms for accepted orders and 28 ms for sold out replies.
+**Selling out.** 1,500 users, one event with 8,000 seats. Run it with `make sell-out`.
+
+| | Payments all succeed | 20% of payments declined |
+| --- | --- | --- |
+| Orders sent | 22,326 | 21,293 |
+| Accepted | 8,000 | 9,955 |
+| Sold out (409) | 14,326 | 11,336 |
+| Failed requests, lost orders | 0, 0 | 0, 0 |
+| Payments declined | 0 | 1,955 |
+| Seats sold again after a declined payment | 0 | 1,955 |
+| Final confirmed, pending, reserved | 8,000, 0, 8,000 | 8,000, 0, 8,000 |
+| Capacity | 8,000 | 8,000 |
+
+A declined payment frees its seat, and the next buyer gets it. The first test had no declined payments, so it never showed this. In the second, 9,955 accepted orders are the 8,000 confirmed plus the 1,955 declined.
 
 **Alerts during the load tests**
 
@@ -178,15 +200,18 @@ The one-minute steps that missed the target raised no alert. The alert needs mor
 **Earlier checks, run again with autoscaling on.** No request failed and no order was lost in any of them.
 
 - Median p95 at 20 users is 21.5 ms with one API pod (limit 35.3 ms) and 16.0 ms with two (limit 31.1 ms).
-- Five rollbacks with client retries off: 50,197 orders sent, 0 failed requests, 0 lost orders.
+- Five rollbacks with client retries off, on the reviewed code: 50,272 orders sent, 0 failed requests, 0 lost orders.
 - A normal run, a deploy and a rollback: 32,822 orders sent, 0 failed requests, 0 lost orders, no alert fired.
 - Every alert fired for its real fault and cleared, one more run each. Fired after: SeatCountMismatch 24 s, ApiDown 52 s, SeatCheckMissing 96 s (monitor stopped) and 81 s (query fails), MonitoringDataMissing 96 s, HighErrorRate 96 s, HighLatency 98 s, OrderBacklog 111 s, PodCrashLooping 66 s, NodeNotReady 129 s.
 - No monitoring container restarted or ran out of memory.
 
+**Only the local cluster.** Every check that changes or empties the database first compares the cluster address with the port that Docker publishes for the kind node, and refuses anything else. The name `kind-tickets` alone is not trusted. A test points that name at another server and shows that all 8 commands refuse and never contact it. The unit tests can only reach the Compose database on this machine.
+
 **Mistakes found on the way**
 
+- The code review found that a load step with lost orders could still say "pass", and that the jump test ignored errors. No recorded run had lost orders or errors. Both now fail, which was checked by deleting 5 orders during a run.
 - The first version of the test opened a new connection for each visit. Closed connections hold a port for a minute, and the laptop ran out of its 28,232 ports at about 470 visits per second. Those runs at 3,000 users were thrown away. Buyers now reconnect after about 10 visits, and a step fails if ports run short.
 - One-minute steps were too kind. Two pods passed 3,000 users for one minute with p95 310 ms, but missed the target over five.
 - One run reported 0 lost orders although Locust's own counts were missing. Its result was thrown away. Missing counts now stop the test.
 
-**Known limits.** Everything shares one machine, so these numbers are not a forecast for a real cluster. Switching autoscaling on in a running release drops the API to one pod for a moment, once. Later deploys keep the autoscaler's pod count. The seat check reads every order. It took 233 ms at about 490,000 orders, and it stops working at 5 seconds, so it needs an index or an archive before the table grows about 20 times, if its time grows with the table.
+**Known limits.** Everything shares one machine, so these numbers are not a forecast for a real cluster. `make up` keeps the pod count when it switches autoscaling on. A plain `helm upgrade` that does so drops the API to one pod for a moment. The seat check reads every order. It took 233 ms at about 490,000 orders, and it stops working at 5 seconds, so it needs an index or an archive before the table grows about 20 times, if its time grows with the table.
