@@ -269,7 +269,7 @@ def load_test(
         # First, because bad data left by an earlier run may be what keeps an alert active.
         cluster.empty_database()
         # An earlier run may still show in the alerts, because they look back a few minutes.
-        while prom.query("ALERTS"):
+        while prom.query('ALERTS{severity!="none"}'):
             time.sleep(5)
         ids = conn.execute(
             "INSERT INTO events (name, capacity) SELECT 'load ' || n, %s"

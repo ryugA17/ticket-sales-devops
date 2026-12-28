@@ -18,6 +18,8 @@ random_password() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 k get secret tickets-db >/dev/null 2>&1 ||
   k create secret generic tickets-db --from-file=password=/dev/stdin < <(random_password)
 
+./deploy/github-token.sh cluster
+
 STACK=kube-prometheus-stack-96.11.0
 STACK_SHA256=ac896d7acdda6d1e90abef05eb2006720c225deeb0eff77ac204b1ae65b61e03
 STACK_FILE=deploy/monitoring/.cache/$STACK.tgz

@@ -1,11 +1,21 @@
-.PHONY: planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
+.PHONY: github-token outside-check outside-check-stop incidents planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 up:              ## Create the local cluster and install the app on http://127.0.0.1:8080
 	./deploy/up.sh
 
+github-token:    ## Give the incident bot its GitHub token. Asks for it without showing it
+	./deploy/github-token.sh
+
+outside-check:   ## Report from this laptop when the cluster's monitoring stops. Keeps running
+	./deploy/outside-check.sh start
+
+outside-check-stop:
+	./deploy/outside-check.sh stop
+
 down:            ## Delete the local cluster with its data, and stop the test database
+	./deploy/outside-check.sh stop
 	kind delete cluster --name tickets
 	docker compose down
 
@@ -46,6 +56,9 @@ baseline-cluster: ## p95 on the cluster with 1 and then 2 API replicas. Needs ma
 
 alerts:          ## Cause a real fault for each alert and time it, about 15 minutes. Needs make up
 	cd app && uv run python -u checks/alerts.py
+
+incidents:       ## Alerts to issues with GitHub, the bot and Prometheus down. Uses a fake GitHub. Needs make up
+	cd app && uv run python -u checks/incidents.py
 
 quiet:           ## No alert fires during a normal run, a deploy and a rollback. Needs make up
 	cd app && uv run python -u checks/quiet.py

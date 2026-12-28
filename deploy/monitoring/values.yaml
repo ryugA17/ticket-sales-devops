@@ -41,6 +41,33 @@ prometheus:
           resources: {requests: {storage: 2Gi}}
 
 alertmanager:
+  config:
+    route:
+      receiver: incident-bot
+      group_by: [alertname]  # one incident for each kind of alert
+      group_wait: 5s
+      group_interval: 1m
+      repeat_interval: 10m
+      routes:
+        - receiver: incident-bot
+          matchers: ['alertname = "AlwaysFiring"']
+          group_wait: 0s
+          group_interval: 30s
+          repeat_interval: 30s
+        # Waits for the alerts that may explain it, see below.
+        - receiver: incident-bot
+          matchers: ['alertname = "MonitoringDataMissing"']
+          group_wait: 1m
+    receivers:
+      - name: incident-bot
+        webhook_configs:
+          - url: http://incident-bot.default.svc:8000/alerts
+            send_resolved: true
+    inhibit_rules:
+      # Stopped pods send no data. That is one incident, not two.
+      # tickets/incidents.py leaves out the same alerts when it reads the history.
+      - source_matchers: ['alertname =~ "ApiDown|OrderBacklog"']
+        target_matchers: ['alertname = "MonitoringDataMissing"', 'source =~ "api|worker"']
   alertmanagerSpec:
     nodeSelector: *infra
     retention: 48h

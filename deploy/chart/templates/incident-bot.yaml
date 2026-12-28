@@ -1,0 +1,68 @@
+{{- if .Values.monitoring.enabled }}
+{{- $ctx := merge (dict "component" "incident-bot") . }}
+# Alertmanager sends alerts here. The bot saves them, then opens and closes GitHub issues.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incident-bot
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  # The old pod stays until the new one is ready, so a bad release does not stop the bot.
+  # Both may share the volume, because the node selector keeps them on one node.
+  strategy:
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels: {{- include "tickets.labels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "tickets.labels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "tickets.podSecurity" . | nindent 8 }}
+      {{- with .Values.nodeSelector.postgres }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: incident-bot
+          image: {{ include "tickets.image" . }}
+          args: [incident-bot]
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            - {name: DATA_DIR, value: /data}
+            - {name: GITHUB_API, value: {{ .Values.incidentBot.githubApi | quote }}}
+            - {name: GITHUB_REPOSITORY, value: {{ .Values.incidentBot.repository | quote }}}
+            - {name: PROMETHEUS_URL, value: {{ .Values.incidentBot.prometheusUrl | quote }}}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 96Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: github, mountPath: /secrets/github, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: incident-bot}
+        - name: github
+          # Without a token the bot keeps the incidents and tries again.
+          secret: {secretName: {{ .Values.incidentBot.tokenSecret }}, optional: true}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: incident-bot
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: incident-bot
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+spec:
+  selector: {{- include "tickets.labels" $ctx | nindent 4 }}
+  ports: [{name: http, port: 8000, targetPort: http}]
+{{- end }}

@@ -7,15 +7,31 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 log = logging.getLogger("tickets.http")
+MAX_BODY = 2**20
 
 
 @contextmanager
-def serving(port: int, routes: dict[str, Callable[[], bytes]]) -> Iterator[None]:
+def serving(
+    port: int,
+    routes: dict[str, Callable[[], bytes]],
+    posts: dict[str, Callable[[bytes], None]] | None = None,
+) -> Iterator[None]:
     """Serve each route in the background. A route that raises answers 500 with no body."""
+    posts = posts or {}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            route = routes.get(self.path)
+            self._answer(routes.get(self.path))
+
+        def do_POST(self) -> None:
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > MAX_BODY:
+                self.send_error(413)
+                return
+            body, post = self.rfile.read(size), posts.get(self.path)
+            self._answer(post and (lambda: post(body) or b""))
+
+        def _answer(self, route: Callable[[], bytes] | None) -> None:
             status, body = 404, b""
             if route:
                 try:

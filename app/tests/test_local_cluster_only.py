@@ -42,6 +42,7 @@ def other_cluster():
         ["worker_rate.py"],
         ["alerts.py"],
         ["quiet.py"],
+        ["incidents.py"],
         ["rollbacks.py"],
         ["cluster_changes.py"],
         ["baseline.py", "--cluster"],

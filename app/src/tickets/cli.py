@@ -13,6 +13,8 @@ def main() -> None:
     commands.add_parser("api", help="serve HTTP")
     commands.add_parser("worker", help="take payments for pending orders")
     commands.add_parser("monitor", help="serve metrics read from the database")
+    commands.add_parser("incident-bot", help="turn alerts into GitHub issues")
+    commands.add_parser("outside-check", help="report when the cluster's monitoring stops")
     commands.add_parser("migrate", help="apply missing database migrations")
     commands.add_parser("wait-for-schema", help="wait until the needed migrations are applied")
     commands.add_parser("check-seats", help="exit 1 if any seat count is wrong")
@@ -22,10 +24,19 @@ def main() -> None:
     args = parser.parse_args()
 
     stopping = threading.Event()
-    if args.command in ("worker", "monitor"):
+    if args.command in ("worker", "monitor", "incident-bot", "outside-check"):
         # Before the slow imports below. In a container, a signal without a handler is ignored.
         for name in (signal.SIGTERM, signal.SIGINT):
             signal.signal(name, lambda *_: stopping.set())
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.command in ("incident-bot", "outside-check"):
+        # These must work without the database.
+        from tickets import incidents
+
+        run = incidents.run_bot if args.command == "incident-bot" else incidents.run_outside_check
+        run(stopping)
+        return
 
     import psycopg
 
@@ -33,7 +44,6 @@ def main() -> None:
     from tickets.migrate import migrate, wait_for_database
     from tickets.orders import seat_mismatches
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = Settings.from_env()
 
     match args.command:

@@ -1,0 +1,276 @@
+import json
+import logging
+import threading
+import time
+from datetime import UTC, datetime
+
+import pytest
+from conftest import wait_until
+from fake_github import REPOSITORY, FakeGitHub
+
+from tickets import incidents
+from tickets.incidents import GitHub, Store, catch_up, outside_check, pushing, receive
+
+NOW = 1_800_000_000
+
+
+def iso(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+
+
+def webhook(*alerts, name="OrderBacklog") -> bytes:
+    """What Alertmanager sends. Each alert is (status, started, ended)."""
+    return json.dumps(
+        {
+            "status": "firing" if any(a[0] == "firing" for a in alerts) else "resolved",
+            "alerts": [
+                {
+                    "status": status,
+                    "labels": {"alertname": name, "severity": "sev2"},
+                    "annotations": {"summary": "Orders are waiting"},
+                    "startsAt": iso(started),
+                    "endsAt": iso(ended) if ended else "0001-01-01T00:00:00Z",
+                }
+                for status, started, ended in alerts
+            ],
+        }
+    ).encode()
+
+
+@pytest.fixture
+def github():
+    fake = FakeGitHub()
+    yield fake
+    fake.close()
+
+
+@pytest.fixture
+def token(tmp_path):
+    file = tmp_path / "token"
+    file.write_text("secret-token\n")
+    return file
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "incidents.db")
+
+
+@pytest.fixture
+def bot(store, github, token, monkeypatch):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    with pushing(store, GitHub(github.url, REPOSITORY, token), threading.Event()):
+        yield lambda *alerts, **kw: receive(store, webhook(*alerts, **kw))
+
+
+def test_one_issue_for_one_incident(bot, store, github):
+    bot(("firing", NOW, None))
+    wait_until(lambda: github.issues)
+    issue = github.issues[0]
+    assert issue["title"] == "[SEV2] OrderBacklog"
+    assert issue["labels"] == ["incident", "sev2"]
+    assert "Orders are waiting" in issue["body"]
+    assert "2027-01-15 08:00:00 UTC" in issue["body"]
+    assert "docs/runbooks/OrderBacklog.md" in issue["body"]
+    assert "http://127.0.0.1:3000/d/" in issue["body"]
+
+    bot(("firing", NOW, None))
+    wait_until(lambda: "| Notifications | 2 |" in issue["body"])
+    assert issue["state"] == "open"
+
+    bot(("resolved", NOW, NOW + 95))
+    wait_until(lambda: issue["state"] == "closed")
+    assert "2027-01-15 08:01:35 UTC" in issue["body"]
+    assert "1 min 35 s" in issue["body"]
+
+    bot(("resolved", NOW, NOW + 95))
+    bot(("firing", NOW, None))  # an old message that arrives late
+    wait_until(lambda: not store.unsent())
+    assert len(github.issues) == 1
+    assert issue["state"] == "closed"
+
+
+def test_the_same_alert_later_is_a_new_incident(bot, github):
+    bot(("firing", NOW, None))
+    bot(("resolved", NOW, NOW + 60))
+    bot(("firing", NOW + 600, None))
+    wait_until(lambda: [i["state"] for i in github.issues] == ["closed", "open"])
+
+
+def test_an_incident_lasts_until_every_alert_in_it_has_cleared(bot, store, github):
+    bot(("firing", NOW, None), ("firing", NOW + 10, None))
+    bot(("resolved", NOW, NOW + 60), ("firing", NOW + 10, None))
+    wait_until(lambda: github.issues and not store.unsent())
+    assert github.issues[0]["state"] == "open"
+    bot(("resolved", NOW, NOW + 60), ("resolved", NOW + 10, NOW + 90))
+    wait_until(lambda: github.issues[0]["state"] == "closed")
+    assert "1 min 30 s" in github.issues[0]["body"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, 503])
+def test_github_down_for_the_whole_incident_loses_nothing(bot, store, github, status):
+    github.fail_with = status
+    bot(("firing", NOW, None))
+    bot(("resolved", NOW, NOW + 60))
+    bot(("firing", NOW, None), name="ApiDown")
+    wait_until(lambda: len(github.requests) >= 4)
+    assert not github.issues
+    github.fail_with = None
+    wait_until(lambda: len(github.issues) == 2 and not store.unsent())
+    assert {i["title"]: i["state"] for i in github.issues} == {
+        "[SEV2] OrderBacklog": "closed",
+        "[SEV2] ApiDown": "open",
+    }
+
+
+def test_a_lost_reply_does_not_open_a_second_issue(bot, store, github):
+    github.lose_next_reply = True
+    bot(("firing", NOW, None))
+    wait_until(lambda: github.issues and not store.unsent())
+    assert len(github.issues) == 1
+
+
+def test_a_restart_keeps_what_was_not_sent(tmp_path, github, token, monkeypatch):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    file = tmp_path / "incidents.db"
+    client = GitHub(github.url, REPOSITORY, token)
+    github.fail_with = 503
+    with pushing(Store(file), client, threading.Event()):
+        receive(Store(file), webhook(("firing", NOW, None)))
+        wait_until(lambda: github.requests)
+    github.fail_with = None
+    with pushing(Store(file), client, threading.Event()):
+        wait_until(lambda: github.issues)
+    with pushing(Store(file), client, threading.Event()):
+        receive(Store(file), webhook(("resolved", NOW, NOW + 60)))
+        wait_until(lambda: github.issues[0]["state"] == "closed")
+    assert len(github.issues) == 1
+
+
+def test_two_bots_during_a_rollout_open_one_issue(tmp_path, github, token, monkeypatch):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    file = tmp_path / "incidents.db"
+    client = GitHub(github.url, REPOSITORY, token)
+    old, new = Store(file), Store(file)
+    github.delay = 0.02  # long enough for two bots to look for an issue before either opens it
+    with pushing(new, client, threading.Event()), pushing(old, client, threading.Event()):
+        for n in range(20):
+            receive(old if n % 2 else new, webhook(("firing", NOW, None), name=f"Alert{n}"))
+        wait_until(lambda: not old.unsent())
+    assert len(github.issues) == 20
+
+
+@pytest.mark.parametrize("content", ["secret-token-wrong", "secret-token\nwith-a-second-line"])
+def test_the_token_is_never_logged(store, github, token, caplog, monkeypatch, content):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    caplog.set_level(logging.DEBUG)
+    token.write_text(content)
+    with pushing(store, GitHub(github.url, REPOSITORY, token), threading.Event()):
+        receive(store, webhook(("firing", NOW, None)))
+        wait_until(lambda: caplog.records)
+    assert "secret-token" not in caplog.text
+    assert store.unsent()
+
+
+def test_an_alert_missed_while_the_bot_was_down_is_found_in_prometheus(store):
+    def history(start, end):
+        """Every 15 seconds: one alert that came and went, and two that the bot knows."""
+        return [
+            ({"alertname": "ApiDown", "severity": "sev1"}, range(NOW + 100, NOW + 161, 15)),
+            ({"alertname": "OrderBacklog", "severity": "sev2"}, range(NOW, NOW + 61, 15)),
+            ({"alertname": "HighLatency", "severity": "sev2"}, range(NOW + 500, NOW + 1000, 15)),
+        ]
+
+    store.checked_until(NOW - 10)
+    receive(store, webhook(("firing", NOW, None)))
+    receive(store, webhook(("resolved", NOW, NOW + 60)))
+    for _ in range(2):
+        catch_up(store, history, now=NOW + 1000)
+    found = {(i.alert, i.severity, i.started, i.ended) for i in store.unsent()}
+    assert ("ApiDown", "sev1", NOW + 100, NOW + 160) in found
+    # HighLatency still fires, so Alertmanager still retries it.
+    assert {i[0] for i in found} == {"ApiDown", "OrderBacklog"}
+    assert len(found) == len(store.unsent()) == 2
+
+    receive(store, webhook(("firing", NOW + 100, None), name="ApiDown"))  # a late retry
+    assert len(store.unsent()) == 2
+
+
+def test_a_missed_alert_soon_after_a_known_one_is_its_own_incident(store):
+    store.checked_until(NOW - 10)
+    receive(store, webhook(("firing", NOW, None), name="ApiDown"))
+    receive(store, webhook(("resolved", NOW, NOW + 60), name="ApiDown"))
+    labels = {"alertname": "ApiDown", "severity": "sev1"}
+    samples = [*range(NOW + 5, NOW + 60, 15), NOW + 110]  # the second lasted for one sample
+    catch_up(store, lambda *_: [(labels, samples)], now=NOW + 1000)
+    assert [(int(i.started), int(i.ended)) for i in store.unsent()] == [
+        (NOW, NOW + 60),
+        (NOW + 110, NOW + 110),
+    ]
+
+
+def test_outside_check_opens_one_issue_and_closes_it(store, github, token, monkeypatch):
+    monkeypatch.setattr(incidents, "RETRY_SECONDS", 0.05)
+    beating, stopping = threading.Event(), threading.Event()
+    beating.set()
+
+    def heartbeat() -> float:
+        if not beating.is_set():
+            raise OSError("no answer")
+        return time.time()
+
+    client = GitHub(github.url, REPOSITORY, token)
+    with pushing(store, client, stopping):
+        check = threading.Thread(
+            target=outside_check,
+            args=(store, heartbeat, stopping),
+            kwargs={"limit": 1, "every": 0.1},
+        )
+        check.start()
+        time.sleep(1.5)
+        assert not github.issues
+        beating.clear()
+        wait_until(lambda: github.issues)
+        time.sleep(0.5)
+        assert [i["state"] for i in github.issues] == ["open"]
+        assert "MonitoringDown" in github.issues[0]["title"]
+        beating.set()
+        wait_until(lambda: github.issues[0]["state"] == "closed")
+        stopping.set()
+        check.join()
+    assert len(github.issues) == 1
+
+
+def test_outside_check_waits_after_the_laptop_wakes_up(store):
+    """The heartbeat looks old right after sleep, although nothing is wrong."""
+    # Pairs of the time and the newest heartbeat. The laptop slept for 8,000 seconds.
+    polls = [(0, 0), (15, 0), (8015, 0), (8030, 0), (8045, 8040)]
+    times, beats = iter([0, *(at for at, _ in polls)]), iter(beat for _, beat in polls)
+    left = iter(polls[1:])
+
+    class Stopping:
+        def wait(self, _seconds):
+            return next(left, None) is None
+
+    outside_check(store, lambda: NOW + next(beats), Stopping(), clock=lambda: NOW + next(times))
+    assert store.unsent() == []
+
+
+def test_alertmanager_gets_an_error_when_an_alert_is_not_saved(tmp_path, start):
+    import httpx
+
+    folder = tmp_path / "data"
+    folder.mkdir()
+    _process, url = start("incident-bot", DATA_DIR=str(folder), GITHUB_REPOSITORY=REPOSITORY)
+    assert httpx.post(f"{url}/alerts", content=webhook(("firing", NOW, None))).status_code == 200
+    assert httpx.post(f"{url}/alerts", content=b"broken").status_code == 500
+    assert httpx.get(f"{url}/heartbeat").status_code == 500  # none yet
+    beat = json.dumps({"alerts": [{"labels": {"alertname": "AlwaysFiring"},
+                                   "annotations": {"at": str(NOW)}}]})  # fmt: skip
+    assert httpx.post(f"{url}/alerts", content=beat).status_code == 200
+    assert httpx.get(f"{url}/heartbeat").text == str(NOW)
+    (folder / "me_shop.db").unlink()
+    folder.chmod(0o500)
+    late = webhook(("firing", NOW, None), name="ApiDown")
+    assert httpx.post(f"{url}/alerts", content=late).status_code == 500
+    folder.chmod(0o700)

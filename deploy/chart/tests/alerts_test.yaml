@@ -2,6 +2,19 @@ rule_files: [../files/alerts.yaml]
 evaluation_interval: 15s
 
 tests:
+  - name: the heartbeat always fires and carries the time
+    interval: 15s
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AlwaysFiring
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations: {at: "60"}
+      - eval_time: 5m
+        alertname: AlwaysFiring
+        exp_alerts:
+          - exp_labels: {severity: none}
+            exp_annotations: {at: "300"}
   - name: a wrong seat count fires at once and clears
     interval: 15s
     input_series:

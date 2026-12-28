@@ -1,6 +1,13 @@
 groups:
   - name: tickets
     rules:
+      - alert: AlwaysFiring
+        # A heartbeat, not a fault. A check outside the cluster reports when it stops.
+        # The time shows when Prometheus evaluated it, because Alertmanager repeats old alerts.
+        expr: vector(time())
+        labels: {severity: none}
+        annotations:
+          at: '{{ $value | printf "%.0f" }}'
       - alert: SeatCountMismatch
         # If the check stops, its last result counts for an hour. No data must not end a SEV1.
         expr: >

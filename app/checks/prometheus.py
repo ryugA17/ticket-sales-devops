@@ -37,13 +37,16 @@ class Prometheus:
         return result[0][1] if result else None
 
     def firing(self) -> set[str]:
-        return {m["alertname"] for m, _ in self.query('ALERTS{alertstate="firing"}')}
+        return {
+            m["alertname"] for m, _ in self.query('ALERTS{alertstate="firing", severity!="none"}')
+        }
 
     def alerts_since(self, started: float, state: str) -> dict[str, int]:
         """Alerts seen in this state since a moment, with the number of samples."""
         window = f"{int(time.time() - started) + 1}s"
         found = self.query(
-            f'sum by (alertname) (count_over_time(ALERTS{{alertstate="{state}"}}[{window}]))'
+            "sum by (alertname) (count_over_time("
+            f'ALERTS{{alertstate="{state}", severity!="none"}}[{window}]))'
         )
         return {m["alertname"]: int(n) for m, n in found}
 
