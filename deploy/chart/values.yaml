@@ -26,6 +26,7 @@ worker:
   concurrency: 16
   poolSize: 3
   paymentSeconds: 0.05
+  paymentFailRate: 0  # share of the simulated payments that are declined
   claimSeconds: 30
   resources:
     requests: {cpu: 100m, memory: 96Mi}

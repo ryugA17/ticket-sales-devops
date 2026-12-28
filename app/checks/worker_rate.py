@@ -1,6 +1,5 @@
 """Orders finished per second for several settings, each written as replicas x payments at once."""
 
-import json
 import sys
 import time
 
@@ -19,13 +18,13 @@ def finished() -> tuple[float, int]:
     return float(at), int(count)
 
 
-normal = json.loads(cluster.helm("get", "values", "tickets", "--all", "-o", "json"))["worker"]
+normal = cluster.values("worker")
 try:
     for setting in sys.argv[1:] or ["1x16", "2x16", "3x16"]:
         replicas, concurrency = map(int, setting.split("x"))
         cluster.configure("worker.replicas=0")
+        cluster.empty_database()
         cluster.query(
-            "TRUNCATE events, orders, payments CASCADE;"
             f"INSERT INTO events (name, capacity, reserved) VALUES ('rate', {BACKLOG}, {BACKLOG});"
             "INSERT INTO orders (event_id, user_id, idempotency_key)"
             " SELECT e.id, 'load', 'k' || n FROM events e,"

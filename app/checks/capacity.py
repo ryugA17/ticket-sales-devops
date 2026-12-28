@@ -117,7 +117,8 @@ def step(
     users: int,
     seconds: int,
     sell_out: bool = False,
-) -> bool:
+) -> list[str]:
+    """Run one load and return the targets it missed."""
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder)
         command = [
@@ -183,7 +184,9 @@ def step(
             time.sleep(0.5)
         totals = sum(counts, Counter())
 
-    everything, accepted = stats["Aggregated"], stats[ORDERS]
+    everything = stats["Aggregated"]
+    # There is no row when every seat was sold before the measurement began.
+    accepted = stats.get(ORDERS, {"50%": 0, "95%": 0, "99%": 0, "Requests/s": 0})
     requests, failed = int(everything["Request Count"]), int(everything["Failure Count"])
     p50, p95, p99 = (float(accepted[key]) for key in ("50%", "95%", "99%"))
     stored = conn.execute("SELECT count(*) FROM orders").fetchone()[0] - before
@@ -203,6 +206,8 @@ def step(
         missed.append("errors")
     if oldest >= PENDING_SECONDS:
         missed.append("pending orders")
+    if ORDERS not in stats and not totals["sold out"]:
+        missed.append("no order was accepted")
     print(
         f"{users} users for {seconds} s: {'MISSED ' + ', '.join(missed) if missed else 'pass'}"
         f"  p50 {p50:.0f}, p95 {p95:.0f}, p99 {p99:.0f} ms"
@@ -230,10 +235,11 @@ def step(
             f"   sold out replies (409): p50 {sold_out['50%']}, p95 {sold_out['95%']},"
             f" p99 {sold_out['99%']} ms, {float(sold_out['Requests/s']):.0f} replies/s"
         )
+    assert not lost, "orders were lost"
     assert sell_out or not totals["sold out"], "an event sold out, so this step proves nothing"
     assert busiest < 0.8, "Locust itself was too busy, so this step proves nothing"
     assert ports < PORTS * 0.8, "the laptop ran short of ports, so this step proves nothing"
-    return not missed
+    return missed
 
 
 @contextmanager
@@ -254,7 +260,7 @@ def load_test(
         # An earlier run may still show in the alerts, because they look back a few minutes.
         while prom.query("ALERTS"):
             time.sleep(5)
-        conn.execute("TRUNCATE events, orders, payments CASCADE")
+        cluster.empty_database()
         ids = conn.execute(
             "INSERT INTO events (name, capacity) SELECT 'load ' || n, %s"
             " FROM generate_series(1, %s) n RETURNING id",
@@ -264,26 +270,59 @@ def load_test(
         cluster.check_seats()
 
 
+def account_for_seats(conn: psycopg.Connection) -> None:
+    """Where every seat went, once all payments are done."""
+    while conn.execute("SELECT count(*) FROM orders WHERE status = 'pending'").fetchone()[0]:
+        time.sleep(1)
+    capacity, reserved = conn.execute("SELECT sum(capacity), sum(reserved) FROM events").fetchone()
+    orders = Counter(dict(conn.execute("SELECT status, count(*) FROM orders GROUP BY 1")))
+    payments = Counter(dict(conn.execute("SELECT result, count(*) FROM payments GROUP BY 1")))
+    print(
+        f"== seats {capacity}, reserved {reserved}, orders: confirmed {orders['confirmed']},"
+        f" pending {orders['pending']}, failed {orders['failed']}\n"
+        f"   payments: paid {payments['paid']}, declined {payments['declined']},"
+        f" cancelled {payments['cancelled']}\n"
+        f"   seats sold again after a failed payment: {max(0, orders.total() - capacity)}"
+    )
+    assert orders["confirmed"] == reserved <= capacity
+    assert orders["failed"] == payments["declined"] + payments["cancelled"]
+
+
+@contextmanager
+def payments_failing(share: float) -> Iterator[None]:
+    if not share:
+        yield
+        return
+    cluster.configure(f"worker.paymentFailRate={share}")
+    try:
+        yield
+    finally:
+        cluster.configure("worker.paymentFailRate=0")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("events", choices=["hot", "many"])
     parser.add_argument("steps", nargs="+", help="users, or users@seconds. The default is 60")
     parser.add_argument("--keep-going", action="store_true", help="go on after a missed target")
     parser.add_argument("--seats", type=int, help="seats for each event, to test selling out")
+    parser.add_argument("--failing", type=float, default=0, help="share of payments declined")
     args = parser.parse_args()
     count = 1 if args.events == "hot" else 100
     best = None
-    with load_test(count, args.seats or CAPACITY) as (prom, conn, ids):
+    with (
+        payments_failing(args.failing),
+        load_test(count, args.seats or CAPACITY) as (prom, conn, ids),
+    ):
         print(f"== {'one hot event' if count == 1 else '100 events'}")
         for users, seconds in (map(int, f"{each}@60".split("@")[:2]) for each in args.steps):
-            if step(prom, conn, ids, users, seconds, sell_out=bool(args.seats)):
+            if not step(prom, conn, ids, users, seconds, sell_out=bool(args.seats)):
                 best = users
             elif not args.keep_going:
                 break
         print(f"== highest load that passed: {best} users")
         if args.seats:
-            taken = conn.execute("SELECT sum(reserved), sum(capacity) FROM events").fetchone()
-            print(f"== seats taken {taken[0]} of {taken[1]}")
+            account_for_seats(conn)
     sys.exit(best is None)
 
 

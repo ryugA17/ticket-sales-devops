@@ -2,14 +2,47 @@
 
 import json
 import subprocess
+import sys
 
 from stack import ROOT
 
 CONTEXT = "kind-tickets"
 
 
+def require_local_kind() -> None:
+    """Stop unless the context leads to the kind cluster in Docker on this machine.
+
+    The name of a context proves nothing, so this compares the address in it with the port
+    that Docker publishes for the kind node.
+    """
+
+    def output(*command: str) -> str:
+        return subprocess.run(command, text=True, capture_output=True).stdout.strip()
+
+    server = output(
+        "kubectl", "config", "view", "--minify", "--context", CONTEXT,
+        "-o", "jsonpath={.clusters[0].cluster.server}",
+    )  # fmt: skip
+    published = output("docker", "port", "tickets-control-plane", "6443/tcp").splitlines()
+    if server not in [f"https://{address}" for address in published]:
+        sys.exit(
+            f"Refused: these checks change and empty the database. {CONTEXT} points to"
+            f" {server or 'nothing'}, but the local kind cluster is at {published or 'no address'}."
+        )
+
+
 class Cluster:
+    """Can only be created for the local kind cluster."""
+
     url = "http://127.0.0.1:8080"
+
+    def __init__(self):
+        require_local_kind()
+
+    def empty_database(self) -> None:
+        """The only way a check may delete all events and orders."""
+        require_local_kind()
+        self.query("TRUNCATE events, orders, payments CASCADE")
 
     def kubectl(self, *args: str, stdin: str | None = None) -> str:
         return subprocess.run(
@@ -30,6 +63,10 @@ class Cluster:
             "upgrade", "tickets", "deploy/chart", "--reuse-values", *flags,
             "--wait", "--wait-for-jobs", "--timeout", timeout,
         )  # fmt: skip
+
+    def values(self, part: str) -> dict:
+        """The chart values in use for one part of the app."""
+        return json.loads(self.helm("get", "values", "tickets", "--all", "-o", "json"))[part]
 
     def query(self, sql: str) -> list[tuple[str, ...]]:
         """Rows as text, because they come from psql."""

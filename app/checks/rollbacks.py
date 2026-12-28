@@ -57,8 +57,9 @@ async def users(event: int) -> None:
 
 
 # Two releases that differ only in one harmless setting, so each rollback restarts every pod.
+normal = [f"{part}.poolSize={cluster.values(part)['poolSize']}" for part in ("api", "worker")]
 cluster.configure("api.poolSize=4", "worker.poolSize=2")
-cluster.configure("api.poolSize=5", "worker.poolSize=3")
+cluster.configure(*normal)
 event = cluster.new_event(1_000_000)
 load = threading.Thread(target=lambda: asyncio.run(users(event)))
 load.start()
@@ -71,6 +72,8 @@ try:
 finally:
     stop.set()
     load.join()
+    # An odd number of rollbacks ends on the smaller pools.
+    cluster.configure(*normal)
 
 print(f"{ROLLBACKS} rollbacks, requests sent {dict(sent)}, retries off")
 print(f"failed requests: {len(failures)}")

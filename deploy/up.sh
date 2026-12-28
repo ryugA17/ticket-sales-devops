@@ -41,6 +41,16 @@ TAG=$(docker image inspect tickets:local --format '{{.Id}}' | cut -d: -f2 | cut 
 docker tag tickets:local "tickets:$TAG"
 kind load docker-image "tickets:$TAG" --name "$CLUSTER" >/dev/null
 
+# Without autoscaling, Helm owns the API's replica count. When Helm gives it up, Kubernetes
+# would fall back to 1 pod in the middle of the upgrade, so another owner keeps the number.
+if k get deploy api >/dev/null 2>&1 && ! k get hpa api >/dev/null 2>&1; then
+  k apply --server-side --force-conflicts --field-manager=keep-replicas -f - >/dev/null <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: default}
+spec: {replicas: $(k get deploy api -o jsonpath='{.spec.replicas}')}
+EOF
+fi
 helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "$@" >/dev/null
 k rollout status -n kube-system deployment/metrics-server --timeout=120s

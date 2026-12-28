@@ -10,7 +10,7 @@
 ## Mitigate
 
 1. No workers: `kubectl scale deploy/worker --replicas=3`.
-2. Too few: raise `worker.replicas` in the chart. Each replica uses up to 3 database connections. The test `test_connection_limit.py` fails if the total could pass the Postgres limit.
+2. Too few: raise `worker.replicas` in the chart. The Postgres connection limit is already used up, so lower the pools at the same time, for example `worker.replicas=4` with `worker.poolSize=2`. That pair fits the limit, but was not load tested. `test_connection_limit.py` checks any other choice.
 
 ## Roll back
 

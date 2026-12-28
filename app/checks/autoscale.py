@@ -32,8 +32,7 @@ with load_test(100) as (prom, conn, events):
     thread.start()
     try:
         started = time.monotonic()
-        # The result includes the time when there were too few pods, so it may miss the target.
-        step(prom, conn, events, USERS, SECONDS)
+        missed = step(prom, conn, events, USERS, SECONDS)
         ended = time.monotonic() - started
         deadline = time.monotonic() + SHRINK_LIMIT
         while ready_pods() > minimum and time.monotonic() < deadline:
@@ -44,6 +43,8 @@ with load_test(100) as (prom, conn, events):
         thread.join()
 print("ready API pods:", ", ".join(f"{pods} at {at:.0f} s" for at, pods in changes))
 print(f"load started at 0 s and ended by {ended:.0f} s")
+# The run includes the time when there were too few pods, so p95 may miss its target.
+assert set(missed) <= {"p95"}, missed
 assert max(pods for _, pods in changes) > minimum, "the API did not grow"
 assert changes[-1][1] == minimum, "the API did not return to its minimum"
 print("PASS")
