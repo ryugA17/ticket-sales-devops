@@ -257,10 +257,11 @@ def load_test(
             f"postgresql://tickets:{password}@127.0.0.1:15440/tickets", autocommit=True
         ) as conn,
     ):
+        # First, because bad data left by an earlier run may be what keeps an alert active.
+        cluster.empty_database()
         # An earlier run may still show in the alerts, because they look back a few minutes.
         while prom.query("ALERTS"):
             time.sleep(5)
-        cluster.empty_database()
         ids = conn.execute(
             "INSERT INTO events (name, capacity) SELECT 'load ' || n, %s"
             " FROM generate_series(1, %s) n RETURNING id",
