@@ -13,13 +13,13 @@ All times in UTC.
 | Time | Event |
 | --- | --- |
 | 20:29:49 | The fault begins: the workers are scaled to zero |
-| 20:31:35 | The issue OrderBacklog opens |
+| 20:31:29 | The issue OrderBacklog opens |
 | 20:31:38 | Acknowledged |
 | 20:31:38 | `kubectl scale deploy/worker --replicas=3` |
 | 20:32:08 | No alert fires any more |
 | 20:33:02 | The issue is closed |
 
-Time to detect: 1 minute 46 seconds. Time to recover: 2 minutes 19 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
+Time to detect: 1 minute 40 seconds. Time to recover: 2 minutes 19 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
 
 A script did the repair with commands from the runbook only. It reacts at once, so the recovery time does not include a person who reads and thinks.
 
@@ -43,14 +43,14 @@ The script changed after a review, so the drill ran again, [#22](https://github.
 
 | | First run | Second run |
 | --- | --- | --- |
-| Time to detect | 106 s | 119 s |
+| Time to detect | 100 s | 111 s |
 | Time to recover | 139 s | 226 s |
 | Most orders waiting | About 19,600 | About 22,200 |
 | From the repair until the backlog was gone | About 1 minute | Almost 2 minutes |
 | Failed requests | 0 of 37,983 | 0 of 53,713 |
 | Accepted orders lost | 0 of 41,976 | 0 of 57,682 |
 
-The workers cleared the second backlog more slowly. The cause is not known.
+The workers cleared the second backlog more slowly. This is unexplained.
 
 ## Follow-up
 

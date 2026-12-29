@@ -20,7 +20,7 @@ k get secret tickets-db >/dev/null 2>&1 ||
 
 # Helm was killed halfway, which locks the release.
 if [[ $(helm status tickets 2>/dev/null) =~ STATUS:\ pending-(upgrade|rollback) ]]; then
-  helm rollback tickets --timeout 3m
+  (cd app && uv run python checks/faults.py unlock)
 fi
 if helm get values tickets 2>/dev/null | grep -q 'repository: check/'; then
   echo "A check was stopped before it could clean up. Its faults must not become real issues."

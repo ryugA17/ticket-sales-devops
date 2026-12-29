@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from cluster import Cluster
-from prometheus import prometheus
+from prometheus import Prometheus, prometheus
 from stack import ROOT
 
 sys.path.append(str(ROOT / "app" / "tests"))
@@ -92,12 +92,18 @@ def _stop(*_: object) -> None:
 
 
 def _wait_until_quiet(alert: str = "") -> None:
-    """Wait until this alert, or any alert, no longer fires."""
+    """Wait until this alert no longer fires, or until no alert fires or is about to."""
     with prometheus() as prom:
         deadline = time.monotonic() + 300
-        while firing := prom.firing() & {alert} if alert else prom.firing():
-            assert time.monotonic() < deadline, f"still firing: {firing}"
+        while active := prom.firing() & {alert} if alert else _active(prom):
+            assert time.monotonic() < deadline, f"still active: {active}"
             time.sleep(2)
+
+
+def _active(prom: Prometheus) -> set[str]:
+    names = {metric["alertname"] for metric, _ in prom.query("ALERTS")}
+    # Without the heartbeat, Prometheus has not evaluated its rules yet.
+    return names - {"AlwaysFiring"} if "AlwaysFiring" in names else {"no heartbeat"}
 
 
 if __name__ == "__main__":

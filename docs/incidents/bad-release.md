@@ -14,7 +14,7 @@ All times in UTC.
 | --- | --- |
 | 20:18:09 | The fault begins: a deploy with a wrong column name in the order query |
 | 20:18:15 | The first order fails |
-| 20:19:54 | The issue HighErrorRate opens |
+| 20:19:45 | The issue HighErrorRate opens |
 | 20:19:56 | Acknowledged |
 | 20:19:56 | `helm history tickets`, then `helm rollback tickets 301 --wait --wait-for-jobs` |
 | 20:20:01 | The last order fails |
@@ -22,7 +22,7 @@ All times in UTC.
 | 20:21:54 | No alert fires any more |
 | 20:22:44 | The issue is closed |
 
-Time to detect: 1 minute 45 seconds. Time to recover: 3 minutes 45 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
+Time to detect: 1 minute 36 seconds. Time to recover: 3 minutes 45 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
 
 A script did the repair with commands from the runbook only. It reacts at once, so the recovery time does not include a person who reads and thinks.
 

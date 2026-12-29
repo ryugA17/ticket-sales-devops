@@ -16,4 +16,4 @@
 
 ## Roll back
 
-Find the last good revision with `helm history tickets`. Skip those with TEST in the description. Then run `helm rollback tickets <revision> --wait --wait-for-jobs`. Database migrations stay in place.
+Find the last good revision with `helm history tickets`. Skip those with TEST in the description, and rollbacks to them. Then run `helm rollback tickets <revision> --wait --wait-for-jobs`. Database migrations stay in place.

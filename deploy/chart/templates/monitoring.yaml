@@ -25,7 +25,8 @@ spec:
           ports: [{name: http, containerPort: 8000}]
           env: {{- include "tickets.databaseEnv" . | nindent 12 }}
           readinessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 5
           securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
           resources:
             requests: {cpu: 25m, memory: 48Mi}

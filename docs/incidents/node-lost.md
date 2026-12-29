@@ -4,7 +4,7 @@ Issue: [#14](https://github.com/ryugA17/ticket-sales-devops/issues/14). Severity
 
 ## Summary
 
-One of the two app nodes stopped, with one of the two API pods. Buyers noticed nothing. A new API pod was ready on the other node after 81 seconds.
+One of the two app nodes was stopped cleanly, with one of the two API pods. Buyers noticed nothing. A new API pod was ready on the other node after 81 seconds.
 
 ## Timeline
 
@@ -14,14 +14,14 @@ All times in UTC.
 | --- | --- |
 | 20:34:13 | The fault begins: `docker stop tickets-worker2` |
 | 20:35:34 | A new API pod is ready on `tickets-worker3` |
-| 20:36:38 | The issue NodeNotReady opens |
+| 20:36:30 | The issue NodeNotReady opens |
 | 20:36:41 | Acknowledged |
 | 20:36:41 | `docker start tickets-worker2`, then wait until the node is ready |
 | 20:36:43 | `kubectl rollout restart deploy/api deploy/worker` |
 | 20:37:09 | No alert fires any more |
 | 20:38:00 | The issue is closed |
 
-Time to detect: 2 minutes 25 seconds. Time to recover: 2 minutes 56 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
+Time to detect: 2 minutes 17 seconds. Time to recover: 2 minutes 56 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
 
 A script did the repair with commands from the runbook only. It reacts at once, so the recovery time does not include a person who reads and thinks.
 

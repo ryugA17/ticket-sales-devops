@@ -51,10 +51,20 @@ class DatabaseMetrics(Collector):
                 except psycopg.OperationalError:
                     if not self._conn.closed:
                         raise
-            self._conn = psycopg.connect(
-                self._database_url, **CONNECTION, options="-c statement_timeout=5000"
-            )
+            self._connect()
             return _query(self._conn)
+
+    def _connect(self) -> None:
+        self._conn = psycopg.connect(
+            self._database_url, **CONNECTION, options="-c statement_timeout=5000"
+        )
+
+    def ready(self) -> bytes:
+        """The old pod of a deploy stays until the new one has its connection."""
+        with self._lock:
+            if not self._conn:
+                self._connect()
+        return b"ready"
 
     def collect(self) -> Iterator[GaugeMetricFamily]:
         mismatches, seconds, pending, oldest, connections, limit = self._read()
@@ -80,7 +90,12 @@ class DatabaseMetrics(Collector):
 
 def run(settings: Settings, stopping: threading.Event) -> None:
     registry = CollectorRegistry()
-    registry.register(DatabaseMetrics(settings.database_url))
-    routes = {"/healthz": lambda: b"ok", "/metrics": lambda: generate_latest(registry)}
+    metrics = DatabaseMetrics(settings.database_url)
+    registry.register(metrics)
+    routes = {
+        "/healthz": lambda: b"ok",
+        "/readyz": metrics.ready,
+        "/metrics": lambda: generate_latest(registry),
+    }
     with serving(settings.port, routes):
         stopping.wait()

@@ -371,12 +371,14 @@ The local cluster, with real faults during sales and real GitHub issues. Each ro
 
 | Drill | Time to detect | Time to recover | Failed requests before retries | Accepted orders lost |
 | --- | --- | --- | --- | --- |
-| [Bad release](incidents/bad-release.md) | 105 s | 225 s | 17,665 of 51,563 | 0 of 37,884 |
-| [Connections run out](incidents/connections.md) | 94 s | 231 s | 186 of 174,422 | 0 of 204,704 |
-| Connections run out, after the fix | 100 s | 255 s | 190 of 164,214 | 0 of 194,621 |
-| [Workers stop](incidents/worker-stop.md) | 106 s | 139 s | 0 of 37,983 | 0 of 41,976 |
-| Workers stop, second run | 119 s | 226 s | 0 of 53,713 | 0 of 57,682 |
-| [Node lost](incidents/node-lost.md) | 145 s | 176 s | 0 of 43,631 | 0 of 47,599 |
+| [Bad release](incidents/bad-release.md) | 96 s | 225 s | 17,665 of 51,563 | 0 of 37,884 |
+| [Connections run out](incidents/connections.md) | 86 s | 231 s | 186 of 174,422 | 0 of 204,704 |
+| Connections run out, after the fix | 96 s | 255 s | 190 of 164,214 | 0 of 194,621 |
+| [Workers stop](incidents/worker-stop.md) | 100 s | 139 s | 0 of 37,983 | 0 of 41,976 |
+| Workers stop, second run | 111 s | 226 s | 0 of 53,713 | 0 of 57,682 |
+| [Node lost](incidents/node-lost.md) | 137 s | 176 s | 0 of 43,631 | 0 of 47,599 |
+
+The node was stopped cleanly with `docker stop`, which is not a power cut. Why the second backlog took longer to clear is unexplained. The time to detect ends when GitHub created the issue. An earlier version of this table had 4 to 10 seconds more, because the script saw each issue later.
 
 The targets are 5 minutes to detect and 15 minutes to recover. No drill missed them. Each drill opened an issue, and every issue closed. The seat counts were correct each time. The connection drill ran with 200 users and the others with 20.
 
@@ -386,7 +388,7 @@ A failed request is not a lost order. The buyer got no order and no seat was tak
 
 **Other checks on the final code**
 
-- 140 tests pass. One full run before that had one failure, and its name was not kept. It did not come back in the next 3 full runs or in CI. The cause is not known.
+- All tests pass. One full run in the first round had one failure, and its name was not kept. In 20 more full runs, all started in the background, the same single test failed every time: `test_the_sale_always_ends[SIGINT--2]`. A shell starts background jobs with Ctrl+C ignored, and the test needs Ctrl+C. It failed in 5 of 5 background runs and passed in 5 of 5 foreground runs. The first failure was also a background run, so this explains it. The test is fixed. The product was not affected.
 - Every fault can be started twice and cleared twice on the cluster. A drill that is killed puts the system back.
 - Every alert fired for its real fault and cleared. DatabaseConnectionsHigh is not in `make alerts`. Its real fault is the connection drill.
 - A normal run, a deploy and a rollback raised no alert, with 36,317 orders, 0 failed requests and 0 lost orders.

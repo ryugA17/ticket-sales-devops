@@ -2,6 +2,7 @@
 
 uv run python checks/faults.py start bad-release|connections|worker-stop|node-lost
 uv run python checks/faults.py clear
+uv run python checks/faults.py unlock   after a Helm that was killed halfway, for deploy/up.sh
 """
 
 import json
@@ -12,6 +13,7 @@ from cluster import Cluster, load_image
 
 NOTE = "TEST, never roll back to this: a fault for a drill"
 BAD_TAG = "release-2027-01"
+BAD_POOL = 40
 # A column that does not exist. The health checks do not write an order, so they pass.
 BAD_RELEASE = """
 FROM tickets:{tag}
@@ -47,7 +49,8 @@ def bad_release(cluster: Cluster) -> None:
 
 def connections(cluster: Cluster) -> None:
     """A well meant change before a big sale: more pods with bigger pools."""
-    cluster.configure("api.poolSize=40", "api.autoscaling.minReplicas=6", note=NOTE)
+    if cluster.values("api")["poolSize"] != BAD_POOL:
+        cluster.configure(f"api.poolSize={BAD_POOL}", "api.autoscaling.minReplicas=6", note=NOTE)
 
 
 def worker_stop(cluster: Cluster) -> None:
@@ -67,7 +70,9 @@ def pods_of(cluster: Cluster, component: str) -> list[dict]:
 
 
 def nodes_of(cluster: Cluster, component: str) -> list[str]:
-    return [pod["spec"]["nodeName"] for pod in pods_of(cluster, component)]
+    """A pod that still waits for a node has none."""
+    pods = pods_of(cluster, component)
+    return [pod["spec"]["nodeName"] for pod in pods if "nodeName" in pod["spec"]]
 
 
 def spread(cluster: Cluster) -> None:
@@ -103,12 +108,39 @@ def start(cluster: Cluster, name: str) -> None:
     FAULTS[name](cluster)
 
 
+def is_fault(values: dict) -> bool:
+    """Judged by content. A later change, such as `make end-sale`, keeps the bad values."""
+    return values["image"]["tag"] == BAD_TAG or values["api"]["poolSize"] == BAD_POOL
+
+
+def last_good(cluster: Cluster) -> str:
+    """The newest release that worked, has no fault and sends incidents to the same GitHub."""
+    repository = cluster.values("incidentBot")["repository"]
+    for release in reversed(history(cluster)):
+        if release["status"] in ("superseded", "deployed"):
+            values = cluster.all_values(release["revision"])
+            if not is_fault(values) and values["incidentBot"]["repository"] == repository:
+                return str(release["revision"])
+    sys.exit("Helm has no good release left to go back to. Run `make up`.")
+
+
+def roll_back(cluster: Cluster) -> None:
+    if history(cluster)[-1]["status"].startswith("pending"):
+        # The same status as a Helm that was killed.
+        busy = subprocess.run(["pgrep", "-x", "helm"], stdout=subprocess.DEVNULL, check=False)
+        if busy.returncode == 0:
+            sys.exit("Another Helm command is running. Wait for it, then try again.")
+    wait = ["--wait", "--wait-for-jobs", "--timeout", "3m"]
+    cluster.helm("rollback", "tickets", last_good(cluster), *wait)
+
+
 def is_normal(cluster: Cluster) -> bool:
     workers = cluster.kubectl("get", "deploy/worker", "-o", "jsonpath={.spec.replicas}")
+    values = cluster.all_values()
     return (
         history(cluster)[-1]["status"] == "deployed"
-        and history(cluster)[-1]["description"] != NOTE
-        and int(workers) == cluster.values("worker")["replicas"]
+        and not is_fault(values)
+        and int(workers) == values["worker"]["replicas"]
         and all(map(running, app_nodes(cluster)))
     )
 
@@ -119,16 +151,9 @@ def clear(cluster: Cluster) -> None:
         docker("start", node)
         cluster.kubectl("uncordon", node)
     cluster.kubectl("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=180s")
-    # Only a release of a drill, or one that failed, is undone. A newer good one stays.
-    *older, newest = history(cluster)
-    if newest["description"] == NOTE or newest["status"] == "failed":
-        good = [
-            str(r["revision"])
-            for r in older
-            if r["description"] != NOTE and r["status"] in ("superseded", "deployed")
-        ]
-        wait = ["--wait", "--wait-for-jobs", "--timeout", "3m"]
-        cluster.helm("rollback", "tickets", good[-1], *wait)
+    # A newer release without a fault stays.
+    if history(cluster)[-1]["status"] != "deployed" or is_fault(cluster.all_values()):
+        roll_back(cluster)
     # `kubectl scale` changes the count behind Helm's back.
     replicas = cluster.values("worker")["replicas"]
     cluster.kubectl("scale", "deploy/worker", f"--replicas={replicas}")
@@ -144,7 +169,11 @@ if __name__ == "__main__":
             start(Cluster(), name)
             print(f"Started: {name}. Undo it with `make fault-clear`.")
         case ["clear"]:
-            clear(Cluster())
+            clear(cluster := Cluster())
+            if cluster.values("incidentBot")["repository"].startswith("check/"):
+                sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
+        case ["unlock"]:
+            roll_back(Cluster())
         case _:
             sys.exit(f"usage: make fault NAME={'|'.join(FAULTS)}, or make fault-clear")

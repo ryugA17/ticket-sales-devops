@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,13 +11,13 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "checks"))
 import faults
 
 NODES = ["tickets-worker2", "tickets-worker3"]
-NORMAL = {"image.tag": "build-1"}
+NORMAL = {"image.tag": "build-1", "api.poolSize": 5, "incidentBot.repository": "me/shop"}
 
 
 class FakeCluster:
     def __init__(self):
         self.releases = [dict(NORMAL)]
-        self.notes = ["Install complete"]
+        self.status = "deployed"  # of the newest release
         self.workers = 3
         self.stopped = set()
 
@@ -30,26 +31,35 @@ class FakeCluster:
             return "false\n" if node in self.stopped else "true\n"
         return ""
 
-    def values(self, part):
-        return {"image": {"tag": self.releases[-1]["image.tag"]}, "worker": {"replicas": 3}}[part]
+    def all_values(self, revision=0):
+        nested = {"worker": {"replicas": 3}}
+        for key, value in self.releases[revision - 1].items():
+            part, name = key.split(".", 1)
+            nested.setdefault(part, {})[name] = value
+        return nested
 
-    def configure(self, *settings, note="Upgrade complete"):
-        self.notes.append(note)
-        self.releases.append(self.releases[-1] | dict(s.split("=") for s in settings))
+    def values(self, part):
+        return self.all_values()[part]
+
+    def configure(self, *settings, note=""):
+        changes = dict(s.split("=") for s in settings)
+        if "api.poolSize" in changes:
+            changes["api.poolSize"] = int(changes["api.poolSize"])
+        self.releases.append(self.releases[-1] | changes)
 
     def helm(self, action, *args):
         if action == "history":
+            newest = len(self.releases)
             return json.dumps(
                 [
-                    {"revision": n, "status": "deployed", "description": note}
-                    for n, note in enumerate(self.notes, 1)
+                    {"revision": n, "status": self.status if n == newest else "superseded"}
+                    for n in range(1, newest + 1)
                 ]
             )
-        if action == "rollback":
-            self.releases.append(self.releases[int(args[1]) - 1])
-            self.notes.append(f"Rollback to {args[1]}")
-            return ""
-        raise AssertionError(action)
+        assert action == "rollback"
+        self.releases.append(self.releases[int(args[1]) - 1])
+        self.status = "deployed"
+        return ""
 
     def kubectl(self, *args, stdin=None):
         match args:
@@ -99,4 +109,38 @@ def test_clear_keeps_a_release_that_is_newer_than_the_fault(cluster):
     cluster.helm("rollback", "tickets", "1")
     cluster.configure("image.tag=build-2")
     faults.clear(cluster)
-    assert cluster.releases[-1] == {"image.tag": "build-2"}
+    assert cluster.releases[-1]["image.tag"] == "build-2"
+
+
+@pytest.mark.parametrize("name", ["bad-release", "connections"])
+def test_clear_finds_a_fault_under_a_later_change(name, cluster):
+    faults.start(cluster, name)
+    cluster.configure("api.autoscaling.minReplicas=2")  # make end-sale
+    assert not faults.is_normal(cluster)
+    faults.clear(cluster)
+    assert cluster.releases[-1] == NORMAL
+
+
+@pytest.mark.parametrize("status", ["failed", "pending-upgrade", "pending-rollback"])
+def test_clear_undoes_a_change_that_stopped_halfway(status, cluster, monkeypatch):
+    monkeypatch.setattr(faults.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=1))
+    cluster.configure("image.tag=build-2")
+    cluster.status = status
+    faults.clear(cluster)
+    assert cluster.releases[-1] == NORMAL
+
+
+def test_clear_does_not_touch_a_helm_that_still_runs(cluster, monkeypatch):
+    monkeypatch.setattr(faults.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
+    cluster.configure("image.tag=build-2")
+    cluster.status = "pending-upgrade"
+    with pytest.raises(SystemExit, match="Another Helm"):
+        faults.clear(cluster)
+
+
+def test_clear_never_goes_back_to_a_fake_github(cluster):
+    cluster.configure("incidentBot.repository=check/1")
+    cluster.configure("incidentBot.repository=me/shop")
+    cluster.status = "failed"
+    faults.clear(cluster)
+    assert cluster.releases[-1] == NORMAL

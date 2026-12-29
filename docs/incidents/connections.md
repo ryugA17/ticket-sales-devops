@@ -14,7 +14,7 @@ All times in UTC.
 | --- | --- |
 | 20:23:48 | The fault begins: a change to 6 API pods with 40 connections each |
 | 20:24:02 | The first slow or failed order |
-| 20:25:22 | The issue SeatCheckMissing opens |
+| 20:25:14 | The issue SeatCheckMissing opens |
 | 20:25:25 | Acknowledged |
 | 20:25:25 | `helm history tickets`, then `helm rollback tickets 303 --wait --wait-for-jobs` |
 | 20:26:00 | The issue HighLatency opens, [#12](https://github.com/ryugA17/ticket-sales-devops/issues/12) |
@@ -23,7 +23,7 @@ All times in UTC.
 | 20:27:39 | No alert fires any more |
 | 20:28:30 | Every issue is closed |
 
-Time to detect: 1 minute 34 seconds. Time to recover: 3 minutes 51 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
+Time to detect: 1 minute 26 seconds. Time to recover: 3 minutes 51 seconds. The targets are 5 and 15 minutes. Both count from the start of the fault. Detected means that the issue is open. Recovered means that no alert fires and no order is slow or fails.
 
 A script did the repair with commands from the runbook only. It reacts at once, so the recovery time does not include a person who reads and thinks.
 
@@ -39,6 +39,7 @@ Postgres accepts 100 connections. The API pods alone could now use 246. A test c
 
 - The rollback worked, and no accepted order was lost.
 - The first alert was SeatCheckMissing. The monitor opened a new connection for each reading, so it was refused as well, and the graph of the connections was empty when it was needed. The script knew the cause. A person would have lost time here.
+- The load was a mistake in the drill. 200 users sent about 1,430 orders per second, and the 3 workers finish about 850. Orders already piled up before the fault began. The OrderBacklog issue in the second run can come from this load and not only from the fault.
 - The last slow or failed order came 72 seconds after the rollback, and 76 seconds after it in the second run. The cause is not known.
 
 ## Follow-up
@@ -54,7 +55,7 @@ Postgres accepts 100 connections. The API pods alone could now use 246. A test c
 | --- | --- | --- |
 | First issue | SeatCheckMissing, [#11](https://github.com/ryugA17/ticket-sales-devops/issues/11) | DatabaseConnectionsHigh, [#18](https://github.com/ryugA17/ticket-sales-devops/issues/18) |
 | Connections on the dashboard during the fault | No data | Shown |
-| Time to detect | 94 s | 100 s |
+| Time to detect | 86 s | 96 s |
 | Time to recover | 231 s | 255 s |
 | Failed requests before any retry | 186 of 174,422 | 190 of 164,214 |
 | Buyers with no order after one retry | 32 | 9 |

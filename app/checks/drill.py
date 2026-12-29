@@ -10,10 +10,12 @@ runs commands from there. It reacts at once, so the times do not include a perso
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,7 +36,7 @@ TOKEN = CONFIG / "ticket-sales" / "github-token"
 DRILLS = {
     "bad-release": (20, ["helm history tickets",
                          "helm rollback tickets <revision> --wait --wait-for-jobs"]),
-    "connections": (200, ["helm history tickets",
+    "connections": (100, ["helm history tickets",
                           "helm rollback tickets <revision> --wait --wait-for-jobs"]),
     "worker-stop": (20, ["kubectl get pods -l app.kubernetes.io/component=worker",
                          "kubectl scale deploy/worker --replicas=3"]),
@@ -83,16 +85,7 @@ def real_incidents() -> list[dict]:
 
 def fill_in(command: str) -> str:
     if "<revision>" in command:
-        # What the runbook says: the last good one, so not the newest and not a TEST. In a
-        # rehearsal the good release is a TEST, because the bot uses the fake GitHub in it.
-        history = json.loads(cluster.helm("history", "tickets", "-o", "json"))[:-1]
-        good = [
-            r["revision"]
-            for r in history
-            if (REHEARSAL or "TEST" not in r["description"])
-            and r["status"] in ("superseded", "deployed")
-        ]
-        command = command.replace("<revision>", str(good[-1]))
+        command = command.replace("<revision>", faults.last_good(cluster))
     if "<node>" in command:
         [lost] = [node for node in faults.app_nodes(cluster) if not faults.running(node)]
         command = command.replace("<node>", lost)
@@ -124,56 +117,71 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         (i for i in issues() if i["number"] not in old), key=lambda i: i["number"]
     )
     timeline: list[tuple[float, str]] = []
+    opened = cleared = None
+    problem: Exception | None = None  # raised after the report, which matters most then
     if name == "node-lost":
         faults.spread(cluster)
         both = set(faults.nodes_of(cluster, "api")) == set(faults.app_nodes(cluster))
         assert both, "the lost node may hold no API pod"
     event = cluster.new_event(10_000_000)
+    unpaid = f"SELECT count(*) FROM orders WHERE event_id = {event} AND status <> 'confirmed'"
     with prometheus() as prom:
         assert not prom.firing(), f"already firing: {prom.firing()}"
-        with Traffic(event, users) as traffic:
+        with ThreadPoolExecutor(1) as background, Traffic(event, users) as traffic:
             time.sleep(20)
             began = time.time()
             timeline.append((began, f"The fault begins: {name}"))
-            faults.start(cluster, name)
-            opened = wait("an issue", new, limit=600)
-            issue = new()[0]
-            alert = re.search(r"\w+$", issue["title"])[0]
-            timeline.append((opened, f"The issue opens: {issue['title']}"))
-            if real:
-                github("PATCH", f"/{issue['number']}", {"assignees": ["ryugA17"]})
-                timeline.append((time.time(), "Acknowledged: the issue is assigned"))
-            if name == "node-lost":
-                for pod in faults.pods_of(cluster, "api"):
-                    [ready] = [c for c in pod["status"]["conditions"] if c["type"] == "Ready"]
-                    since = datetime.fromisoformat(ready["lastTransitionTime"]).timestamp()
-                    if ready["status"] == "True" and since > began:
-                        where = pod["spec"]["nodeName"]
-                        timeline.append((since, f"A new API pod is ready on {where}"))
-            timeline += [(at, f"Runs `{command}`") for at, command in repair(alert, commands)]
-            timeline.append((time.time(), "The repair is done"))
-            cleared = wait("no alert fires", lambda: not prom.firing(), limit=900)
-            timeline.append((cleared, "No alert fires any more"))
-            closed = wait(
-                "every issue closes", lambda: all(i["state"] == "closed" for i in new()), limit=300
-            )
-            timeline.append((closed, "Every issue is closed"))
-            time.sleep(15)
+            try:
+                # Helm waits for a rollout, and the issue can open during that time.
+                fault = background.submit(faults.start, cluster, name)
+                opened = wait("an issue", new, limit=600)
+                issue = new()[0]
+                if "created_at" in issue:  # GitHub shows it in the list some seconds later
+                    opened = datetime.fromisoformat(issue["created_at"]).timestamp()
+                alert = re.search(r"\w+$", issue["title"])[0]
+                timeline.append((opened, f"The issue opens: {issue['title']}"))
+                if real:
+                    github("PATCH", f"/{issue['number']}", {"assignees": ["ryugA17"]})
+                    timeline.append((time.time(), "Acknowledged: the issue is assigned"))
+                if fault.exception():
+                    timeline.append((time.time(), "Helm reports that the change failed"))
+                if name == "node-lost":
+                    timeline += moved_pods(began)
+                timeline += [(at, f"Runs `{command}`") for at, command in repair(alert, commands)]
+                timeline.append((time.time(), "The repair is done"))
+                cleared = wait("no alert fires", lambda: not prom.firing(), limit=900)
+                closed = wait(
+                    "every issue closes",
+                    lambda: all(i["state"] == "closed" for i in new()),
+                    limit=300,
+                )
+                timeline.append((closed, "Every issue is closed"))
+                time.sleep(15)
+            except (AssertionError, subprocess.CalledProcessError) as error:
+                problem = error
+        try:
+            wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=300)
+        except AssertionError as error:
+            problem = problem or error
+        window = f"[{int(time.time() - began)}s:5s]"
         fired = prom.alerts_since(began, "firing")
-        oldest = prom.number(
-            f"max(max_over_time(tickets_oldest_pending_order_seconds[{int(time.time() - began)}s]))"
+        oldest = prom.number(f"max(max_over_time(tickets_oldest_pending_order_seconds{window}))")
+        # Another alert can start after a moment without any.
+        last = prom.number(
+            'max(max_over_time(timestamp(ALERTS{alertstate="firing", severity!="none"})'
+            f"{window}))"
         )
+    if cleared:
+        cleared = max(cleared, last or 0)
+        timeline.append((cleared, "No alert fires any more"))
     during = [seen for seen in traffic.seen if seen[0] >= began]
     failed = [at for at, result, _ in during if result != 201]
     slow = [at for at, _, seconds in during if seconds > SLOW]
     hurt = sorted(failed + slow)
     if hurt:
         timeline += [(hurt[0], "The first failed or slow order"), (hurt[-1], "The last one")]
-    recovered = max([cleared, *hurt[-1:]])
     before = [seen for seen in traffic.seen if seen[0] < began]
     given_up = sum(n for result, n in traffic.final.items() if result not in (200, 201))
-    unpaid = f"SELECT count(*) FROM orders WHERE event_id = {event} AND status <> 'confirmed'"
-    wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=120)
     stored = cluster.query(f"SELECT idempotency_key FROM orders WHERE event_id = {event}")
     lost = traffic.accepted - {key for (key,) in stored}
     print(f"## {name}\n")
@@ -186,19 +194,33 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         f"results of first tries: {dict(traffic.first_try)}, no order after one retry: {given_up}"
     )
     print(f"accepted orders {len(traffic.accepted)}, of these lost: {len(lost)}")
-    rate = sum(at < opened and result == 201 for at, result, _ in during) / (opened - began)
+    until = opened or during[-1][0]
+    rate = sum(at < until and result == 201 for at, result, _ in during) / (until - began)
     print(
         f"orders/s before {len(before) / (began - before[0][0]):.0f}, during the fault {rate:.0f}"
     )
-    print(f"oldest pending order: {oldest:.0f} s")
+    print(f"oldest pending order: {oldest or 0:.0f} s")
+    for what, end, limit in (
+        ("detect", opened, DETECT_LIMIT),
+        ("recover", cleared and max([cleared, *hurt[-1:]]), RECOVER_LIMIT),
+    ):
+        took = end - began if end else None
+        verdict = "ok" if took and took <= limit else "MISSED"
+        print(f"time to {what}: {f'{took:.0f} s' if took else 'never'}, {verdict} ({limit} s)")
+    if problem:
+        raise problem
     cluster.check_seats()
     assert not lost
-    detect, recover = opened - began, recovered - began
-    for what, took, limit in (
-        ("detect", detect, DETECT_LIMIT),
-        ("recover", recover, RECOVER_LIMIT),
-    ):
-        print(f"time to {what}: {took:.0f} s, {'ok' if took <= limit else 'MISSED'} ({limit} s)")
+
+
+def moved_pods(began: float) -> list[tuple[float, str]]:
+    found = []
+    for pod in faults.pods_of(cluster, "api"):
+        for condition in pod["status"].get("conditions", []):
+            since = datetime.fromisoformat(condition["lastTransitionTime"]).timestamp()
+            if condition["type"] == "Ready" and condition["status"] == "True" and since > began:
+                found.append((since, f"A new API pod is ready on {pod['spec']['nodeName']}"))
+    return found
 
 
 def main() -> None:

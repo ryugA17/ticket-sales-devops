@@ -74,6 +74,21 @@ def test_still_reports_when_every_connection_is_taken(db, scrape):
             conn.close()
 
 
+def test_ready_only_with_a_database_connection(db, start):
+    _process, url = start("monitor")
+    taken = []
+    try:
+        with pytest.raises(psycopg.OperationalError, match="too many clients"):
+            while True:
+                taken.append(psycopg.connect(db.info.dsn, password=db.info.password))
+        assert httpx.get(f"{url}/readyz").status_code == 500
+    finally:
+        for conn in taken:
+            conn.close()
+    wait_until(lambda: httpx.get(f"{url}/readyz").status_code == 200)
+    assert httpx.get(f"{url}/metrics").status_code == 200
+
+
 def test_connects_again_after_it_lost_the_database(db, scrape):
     assert scrape().status_code == 200
     db.execute(
