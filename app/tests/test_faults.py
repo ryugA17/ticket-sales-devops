@@ -144,3 +144,18 @@ def test_clear_never_goes_back_to_a_fake_github(cluster):
     cluster.status = "failed"
     faults.clear(cluster)
     assert cluster.releases[-1] == NORMAL
+
+
+def test_a_check_killed_while_it_switched_to_the_fake_github(cluster, monkeypatch):
+    monkeypatch.setattr(faults.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=1))
+    cluster.configure("incidentBot.repository=check/1")
+    cluster.status = "pending-upgrade"
+    faults.roll_back(cluster)
+    assert cluster.releases[-1] == NORMAL
+
+
+def test_a_rehearsal_goes_back_to_its_own_fake_github(cluster):
+    cluster.configure("incidentBot.repository=check/1")
+    faults.start(cluster, "bad-release")
+    faults.clear(cluster)
+    assert cluster.values("incidentBot")["repository"] == "check/1"

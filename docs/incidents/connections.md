@@ -39,7 +39,8 @@ Postgres accepts 100 connections. The API pods alone could now use 246. A test c
 
 - The rollback worked, and no accepted order was lost.
 - The first alert was SeatCheckMissing. The monitor opened a new connection for each reading, so it was refused as well, and the graph of the connections was empty when it was needed. The script knew the cause. A person would have lost time here.
-- The load was a mistake in the drill. 200 users sent about 1,430 orders per second, and the 3 workers finish about 850. Orders already piled up before the fault began. The OrderBacklog issue in the second run can come from this load and not only from the fault.
+- 200 users sent about 1,430 orders per second, and the 3 workers finish about 850. Orders already piled up before the fault began. The OrderBacklog issue in the second run can come from this load and not only from the fault.
+- In one later rehearsal with 100 users the connections ran out as well and the same alert fired, but 0 of 334,248 requests failed. The fault alone does not stop sales at that load.
 - The last slow or failed order came 72 seconds after the rollback, and 76 seconds after it in the second run. The cause is not known.
 
 ## Follow-up

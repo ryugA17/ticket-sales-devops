@@ -114,24 +114,34 @@ def is_fault(values: dict) -> bool:
 
 
 def last_good(cluster: Cluster) -> str:
-    """The newest release that worked, has no fault and sends incidents to the same GitHub."""
+    """The newest release that worked, has no fault and sends incidents to the same GitHub.
+
+    After a check that was killed, the newest one names a fake GitHub. Then any real one is good.
+    """
     repository = cluster.values("incidentBot")["repository"]
+    real = None
     for release in reversed(history(cluster)):
         if release["status"] in ("superseded", "deployed"):
             values = cluster.all_values(release["revision"])
-            if not is_fault(values) and values["incidentBot"]["repository"] == repository:
+            if is_fault(values):
+                continue
+            its_repository = values["incidentBot"]["repository"]
+            if its_repository == repository:
                 return str(release["revision"])
+            if not its_repository.startswith("check/"):
+                real = real or str(release["revision"])
+    if real:
+        return real
     sys.exit("Helm has no good release left to go back to. Run `make up`.")
 
 
-def roll_back(cluster: Cluster) -> None:
+def roll_back(cluster: Cluster, *flags: str) -> None:
     if history(cluster)[-1]["status"].startswith("pending"):
         # The same status as a Helm that was killed.
         busy = subprocess.run(["pgrep", "-x", "helm"], stdout=subprocess.DEVNULL, check=False)
         if busy.returncode == 0:
             sys.exit("Another Helm command is running. Wait for it, then try again.")
-    wait = ["--wait", "--wait-for-jobs", "--timeout", "3m"]
-    cluster.helm("rollback", "tickets", last_good(cluster), *wait)
+    cluster.helm("rollback", "tickets", last_good(cluster), "--timeout", "3m", *flags)
 
 
 def is_normal(cluster: Cluster) -> bool:
@@ -153,7 +163,7 @@ def clear(cluster: Cluster) -> None:
     cluster.kubectl("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=180s")
     # A newer release without a fault stays.
     if history(cluster)[-1]["status"] != "deployed" or is_fault(cluster.all_values()):
-        roll_back(cluster)
+        roll_back(cluster, "--wait", "--wait-for-jobs")
     # `kubectl scale` changes the count behind Helm's back.
     replicas = cluster.values("worker")["replicas"]
     cluster.kubectl("scale", "deploy/worker", f"--replicas={replicas}")
@@ -174,6 +184,6 @@ if __name__ == "__main__":
                 sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
         case ["unlock"]:
-            roll_back(Cluster())
+            roll_back(Cluster())  # `make up` installs the new code next, and waits for that
         case _:
             sys.exit(f"usage: make fault NAME={'|'.join(FAULTS)}, or make fault-clear")

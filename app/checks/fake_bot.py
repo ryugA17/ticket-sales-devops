@@ -15,6 +15,7 @@ sys.path.append(str(ROOT / "app" / "tests"))
 from fake_github import FakeGitHub
 
 TOKEN = "not-a-real-token"
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 FORGET = """
 import sys, time
 from pathlib import Path
@@ -80,13 +81,13 @@ def forget_faults(cluster: Cluster, repository: str, *also_saved: str) -> None:
 
 
 def clean_up_when_stopped() -> None:
-    """A closed terminal or a `kill` must run the `finally` blocks as well."""
-    for name in (signal.SIGTERM, signal.SIGHUP):
+    """Ctrl+C, a closed terminal and a `kill` all run the `finally` blocks, and only once."""
+    for name in STOP_SIGNALS:
         signal.signal(name, _stop)
 
 
 def _stop(*_: object) -> None:
-    for name in (signal.SIGTERM, signal.SIGHUP):
+    for name in STOP_SIGNALS:
         signal.signal(name, signal.SIG_IGN)  # a second signal must not stop the cleanup
     sys.exit("stopped")
 

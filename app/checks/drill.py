@@ -15,7 +15,7 @@ import sys
 import time
 import urllib.request
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,7 +36,9 @@ TOKEN = CONFIG / "ticket-sales" / "github-token"
 DRILLS = {
     "bad-release": (20, ["helm history tickets",
                          "helm rollback tickets <revision> --wait --wait-for-jobs"]),
-    "connections": (100, ["helm history tickets",
+    # More than the workers can finish, so orders already pile up before this fault. With 100
+    # users the connections run out as well, but no buyer notices.
+    "connections": (200, ["helm history tickets",
                           "helm rollback tickets <revision> --wait --wait-for-jobs"]),
     "worker-stop": (20, ["kubectl get pods -l app.kubernetes.io/component=worker",
                          "kubectl scale deploy/worker --replicas=3"]),
@@ -118,7 +120,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
     )
     timeline: list[tuple[float, str]] = []
     opened = cleared = None
-    problem: Exception | None = None  # raised after the report, which matters most then
+    problem: BaseException | None = None  # raised after the report, which matters most then
     if name == "node-lost":
         faults.spread(cluster)
         both = set(faults.nodes_of(cluster, "api")) == set(faults.app_nodes(cluster))
@@ -134,7 +136,9 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
             try:
                 # Helm waits for a rollout, and the issue can open during that time.
                 fault = background.submit(faults.start, cluster, name)
-                opened = wait("an issue", new, limit=600)
+                opened = wait("an issue", lambda: new() or did_not_start(fault), limit=600)
+                if did_not_start(fault):
+                    fault.result()
                 issue = new()[0]
                 if "created_at" in issue:  # GitHub shows it in the list some seconds later
                     opened = datetime.fromisoformat(issue["created_at"]).timestamp()
@@ -157,11 +161,11 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                 )
                 timeline.append((closed, "Every issue is closed"))
                 time.sleep(15)
-            except (AssertionError, subprocess.CalledProcessError) as error:
+            except (Exception, SystemExit) as error:
                 problem = error
         try:
             wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=300)
-        except AssertionError as error:
+        except Exception as error:
             problem = problem or error
         window = f"[{int(time.time() - began)}s:5s]"
         fired = prom.alerts_since(began, "firing")
@@ -211,6 +215,13 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         raise problem
     cluster.check_seats()
     assert not lost
+
+
+def did_not_start(fault: Future) -> bool:
+    """A failed Helm rollout is a fault as well. Any other error means that there is no fault."""
+    error = fault.exception() if fault.done() else None
+    helm = isinstance(error, subprocess.CalledProcessError) and error.cmd[0] == "helm"
+    return error is not None and not helm
 
 
 def moved_pods(began: float) -> list[tuple[float, str]]:
