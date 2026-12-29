@@ -219,7 +219,7 @@ Files: `app/checks/faults.py`, `app/checks/drill.py`, `app/checks/drain.py`, `do
 - [x] Perf: detection within 5 minutes and recovery within 15 minutes. Misses are reported as misses.
 
 ### README, last
-- [ ] Show the architecture, scaling results, drill results and how to run everything, using the wording in the zero cost rules.
+- [x] Show the architecture, scaling results, drill results and how to run everything, using the wording in the zero cost rules.
 - [ ] Before the repository goes public: run gitleaks over the full history, show you the result, and wait for your OK.
 
 ## Cost
