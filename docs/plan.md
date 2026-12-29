@@ -18,7 +18,7 @@ These override every other line in this plan.
 - Destroy everything after each session and check that nothing is left.
 - README and resume text say "k3s on AWS EC2". They never claim EKS or RDS. If the apply was skipped, they say the Terraform was validated and not deployed.
 
-Starting point: `/home/ryuga/Documents/dev-ops` is empty and is not a git repository. The machine has 24 cores, 15 GB of RAM and 83 GB of free disk. `git`, `gh`, `uv` and Python 3.14 are installed. Docker, kubectl, kind, Helm, Terraform and the AWS CLI are not.
+Starting point: the project folder `./` is empty and is not a git repository. The machine has 24 cores, 15 GB of RAM and 83 GB of free disk. `git`, `gh`, `uv` and Python 3.14 are installed. Docker, kubectl, kind, Helm, Terraform and the AWS CLI are not.
 
 ## Design
 
@@ -77,7 +77,7 @@ Makefile          up, down, test, load, fault, cloud-up, cloud-down
 ## Setup, needs you
 
 - [ ] Install Docker, kubectl, kind, Helm, Terraform and AWS CLI v2. This needs `sudo`.
-- [x] Git identity chosen, see Start. `gh` is already logged in. The repository starts private.
+- [x] `gh` is already logged in. The repository starts private.
 - [ ] Only after all local work and drills pass: an AWS Free plan account with MFA on the root user. It lasts six months or until the credits run out, so do not open it early. Only people who have never had an AWS account qualify.
 
 ## Order of work
@@ -103,10 +103,6 @@ PR ids are unchanged, but PR8 now lands before PR6. PR5 can run beside PR4. Each
 | README | 20 January 2027 |
 
 If the work is late, simplify the incident bot first, then run 2 drills instead of 4. If AWS is not finished by 18 January, ship with validated Terraform.
-
-## Commit rules
-
-You are the only author of every commit. Commits and pull requests have no Claude co-author or session lines.
 
 ### PR1. App, image and CI
 Files: `app/`, `Makefile`, `.github/workflows/ci.yml`
@@ -248,7 +244,7 @@ Expected credit use is about $0.10 to $0.15 per hour for the instance, disk and 
 The plan is approved. Start PR1 only, after the reboot, when the user says to go.
 
 1. Check that `docker info` and `docker compose version` work without `sudo`.
-2. Create the git repository. Set the identity for this repository only: name `Hardik`, email `152079974+ryugA17@users.noreply.github.com`.
+2. Create the git repository.
 3. Save this plan as `docs/plan.md`.
 4. Write the order rule tests first and see them fail. Then write the code.
 5. When the PR1 checks pass, stop. Show the test output, the 200-buyer result, the killed-worker result and the p95 baseline.

@@ -65,6 +65,8 @@ Built with Python, FastAPI, Postgres, Docker, Kubernetes, Helm, Prometheus, Graf
 You need Linux, Docker with Compose, [kind](https://kind.sigs.k8s.io), kubectl, Helm 4, [uv](https://docs.astral.sh/uv/) and make. With monitoring, the cluster used about 4 GB of memory after a short load. The load tests stop when less than 2 GB is free.
 
 ```bash
+git clone https://github.com/ryugA17/ticket-sales-devops.git
+cd ticket-sales-devops
 make up      # create the cluster and install everything, also deploys a change
 ```
 
@@ -84,8 +86,8 @@ curl http://127.0.0.1:8080/events/1
 | --- | --- |
 | `make test` | The tests, against a real Postgres |
 | `make live-cluster` | Delete a pod, deploy and roll back while users buy |
-| `make dashboard` | Open Grafana on port 3000 |
-| `make capacity` | Raise the load until a target is missed, about 35 minutes. Deletes all orders |
+| `make dashboard` | Open Grafana on http://127.0.0.1:3000 until Ctrl+C |
+| `make capacity` | Raise the load until a target is missed, about 35 minutes. Deletes all events and orders |
 | `make drill NAME=bad-release ARGS=--fake` | A whole incident drill, without opening a real issue |
 | `make down` | Delete the cluster and its data |
 
@@ -95,7 +97,9 @@ For Grafana, the user is `admin`. This prints the password:
 kubectl --context kind-tickets get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
-The incident bot needs a GitHub token only to open real issues. `make github-token` asks for it. Without one, everything else works.
+**Real GitHub issues are optional.** Without a token, everything else works. In your own copy, first change `ryugA17/ticket-sales-devops` in `deploy/github-token.sh` and `deploy/chart/values.yaml`, and `ryugA17` in `app/checks/drill.py`. Then `make github-token` asks for a token that can write issues.
+
+**The outside check is off until you start it** with `make outside-check`. It needs the token too.
 
 ## Incident drills
 
