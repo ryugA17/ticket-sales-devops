@@ -98,12 +98,15 @@ For Grafana, the user is `admin`. This prints the password:
 kubectl --context kind-tickets get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
-**Real GitHub issues are optional.** Without a token, everything else works. In your own fork, first put your GitHub name in the code. Then deploy it, and give the bot a token that can write issues:
+**Real GitHub issues are optional.** Without a token, everything else works. To use your own fork:
+
+1. Keep the name `ticket-sales-devops`, because the code contains it.
+2. Turn on Issues in the settings of the fork. GitHub turns them off in a new fork, and the bot does not notice that.
+3. In a clone of the fork, put your GitHub name in the code, deploy it, and give the bot a token that can write issues:
 
 ```bash
 git grep -l ryugA17 -- app deploy | xargs sed -i 's/ryugA17/YOUR-NAME/g'
-make up
-make github-token
+make up && make github-token
 ```
 
 **The outside check is off until you start it** with `make outside-check`. It needs the token too.
