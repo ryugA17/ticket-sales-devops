@@ -18,7 +18,7 @@ All numbers come from [docs/results.md](docs/results.md), which also has the met
 | Sell-out with 20% of payments declined | 8,000 seats, exactly 8,000 confirmed orders |
 | Deploy the API and the workers during sales | 0 of 10,520 orders failed |
 | Five rollbacks during sales, retries off | 0 of 52,292 orders failed |
-| A bad release that fails every order | Rolled back by itself. Noticed after 54 s, recovered after 177 s |
+| A bad release that fails every order | Rolled back by itself. Noticed after 54 s, recovered after 177 s, in one run |
 
 A load passes when p95 for `POST /orders` is below 500 ms, at most 0.5% of requests fail, and no order stays unpaid for 30 seconds.
 
@@ -67,7 +67,7 @@ You need Linux, Docker with Compose, [kind](https://kind.sigs.k8s.io), kubectl, 
 ```bash
 git clone https://github.com/ryugA17/ticket-sales-devops.git
 cd ticket-sales-devops
-make up      # create the cluster and install everything, also deploys a change
+make up      # create the cluster and install everything. The first time took 436 seconds
 ```
 
 Create an event with 100 seats. The command prints its number, which is 1 for the first event. Then buy a ticket:
@@ -84,6 +84,7 @@ curl http://127.0.0.1:8080/events/1
 
 | Command | What it does |
 | --- | --- |
+| `make up` | Deploy a change |
 | `make test` | The tests, against a real Postgres |
 | `make live-cluster` | Delete a pod, deploy and roll back while users buy |
 | `make dashboard` | Open Grafana on http://127.0.0.1:3000 until Ctrl+C |
@@ -114,7 +115,8 @@ Each drill caused a real fault during sales and opened a real GitHub issue. The 
 | [Node lost](docs/incidents/node-lost.md) | 137 s | 176 s | 0 of 43,631 |
 
 - **A script did the repairs**, with commands from the runbooks and without a pause to think. A person needs longer. In the second bad release drill, Helm did the repair.
-- **Each row is one run.** The workers were stopped a second time, and recovery took 226 s. Why that backlog took longer is unexplained.
+- **The bad release comparison is one run each**, and so is every other row. On a new cluster, one rehearsal with test orders was faster, with 134 s to recover and 1,971 of 35,731 requests failed. Why is unexplained.
+- The workers were stopped a second time, and recovery took 226 s. Why that backlog took longer is unexplained.
 - **The node was stopped cleanly**, which is not a power cut.
 - **In the second bad release drill, the test orders noticed the fault.** The issue opened after 107 s, which is not sooner than before.
 
@@ -125,7 +127,7 @@ The [incident process](docs/incident-process.md) has the severity levels and the
 - **One laptop runs everything**, the load test included. The numbers are not a forecast for a real cluster.
 - **5,000 users is not dependable.** The same code sometimes passes and sometimes misses.
 - **A sudden rush needs preparation.** With 2 API pods, a jump to 4,000 users had a median p95 of 1,500 ms. With `make prepare-sale` before it, the median was 51 ms.
-- **A bad release still reaches buyers for about 50 seconds**, because the test orders run after the rollout.
+- **A bad release still reaches buyers**, because the test orders run after the rollout. Orders failed for 51 seconds in the real drill, and for 15 seconds on a new cluster.
 - **Postgres is a single pod** without a replica or a backup.
 - **Nothing stops a setting that uses too many database connections.** The [safe limit is 45](docs/runbooks/DatabaseConnectionsHigh.md#the-safe-limit), and [#16](https://github.com/ryugA17/ticket-sales-devops/issues/16) is open for this.
 - **Nobody is told when the laptop is off**, because the outside check runs on it too.
