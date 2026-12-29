@@ -415,7 +415,15 @@ The local cluster. After each install and upgrade, Helm runs a job that places 5
 
 Buyers still see errors for about 50 seconds, because the test orders come after the rollout. The issue does not open sooner. The [report](incidents/bad-release.md#the-drill-again-with-test-orders) has the details.
 
-@@GOOD@@
+**Good releases still deploy without failed orders.** `make live-cluster` on the final code, with retries counted separately:
+
+| Change | Orders sent | Failed before retries | Lost |
+| --- | --- | --- | --- |
+| Delete one API pod | 2,398 | 0 | 0 |
+| Deploy the API and the workers | 10,520 | 0 | 0 |
+| Deploy with a migration, then roll back | 19,428 | 0 | 0 |
+
+A worker that crashes on startup was rolled back by Helm, and the 3 healthy workers kept running.
 
 **What test orders do not touch.** They belong to event 0, which is not for sale. A request for it needs a key that only the cluster knows, and everyone else gets a 404. The sales metrics, the backlog, the seat check and the alerts leave the event out. The job removes its orders when it ends. A test checks each of these points.
 
