@@ -403,7 +403,7 @@ A failed request is not a lost order. The buyer got no order and no seat was tak
 
 The local cluster. After each install and upgrade, Helm runs a job that places 5 orders through the API and waits until a worker has paid them. If one fails or 30 seconds pass, Helm brings the last release back.
 
-**The bad release drill, before and after.** The same fault and the same 20 users. One real run each, and one rehearsal after the change.
+**The bad release drill, before and after.** The same fault and the same 20 users, one run each. The last column is one rehearsal after the change.
 
 | | Before | After | Rehearsal after |
 | --- | --- | --- | --- |
@@ -413,7 +413,19 @@ The local cluster. After each install and upgrade, Helm runs a job that places 5
 | Recovered | 225 s | 177 s | 175 s |
 | Accepted orders lost | 0 | 0 | 0 |
 
-Buyers still see errors for about 50 seconds, because the test orders come after the rollout. The issue does not open sooner. The [report](incidents/bad-release.md#the-drill-again-with-test-orders) has the details.
+Buyers still saw errors for 51 seconds, because the test orders come after the rollout. The issue does not open sooner. The [report](incidents/bad-release.md#the-drill-again-with-test-orders) has the details.
+
+**On a new cluster the rollback was faster.** The README was followed in a fresh clone on a new, empty cluster. `make up` took 436 s there, downloads included. One rehearsal of the drill gave:
+
+| | Cluster in use for two days | New cluster |
+| --- | --- | --- |
+| Failed requests before retries | 8,358 of 45,386 | 1,971 of 35,731 |
+| Bad release noticed | 54 s | 18 s |
+| Recovered | 177 s | 134 s |
+| First to last failed request | 51 s | 15 s |
+| Pods ready until Helm starts the test orders | 42 s | about 4 s |
+
+So 51 s is not a fixed cost of the rollout. Both clusters had 2 API pods. On the older one, Helm still saw the API deployment as in progress long after its pods were ready. A normal deploy there took 54 s, against 15 s on the new one. Why is unexplained.
 
 **Good releases still deploy without failed orders.** `make live-cluster` on the final code, with retries counted separately:
 

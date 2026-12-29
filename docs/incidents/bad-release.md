@@ -63,5 +63,5 @@ Each deploy now places 5 test orders. If one fails, Helm brings the last release
 
 29 December 2026, one run each. About half as many requests fail. Two things did not get better:
 
-- **Buyers still get errors for about 50 seconds.** Helm places the test orders only when every pod is new, and by then buyers already use them. Testing one new pod before it gets buyers would avoid this. That is not built.
+- **Buyers still got errors for 51 seconds.** On a [new cluster](../results.md#test-orders-after-each-deploy-29-december-2026) it was 15 seconds, and why is unexplained. Helm places the test orders only when every pod is new, and by then buyers already use them. Testing one new pod before it gets buyers would avoid this. That is not built.
 - **The issue does not open sooner.** The alert waits for a full minute of errors, as before.
