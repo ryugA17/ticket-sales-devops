@@ -24,7 +24,7 @@ with fake_github(cluster):  # stopped workers must not open a real issue
     try:
         for setting in sys.argv[1:] or ["1x16", "2x16", "3x16"]:
             replicas, concurrency = map(int, setting.split("x"))
-            cluster.configure("worker.replicas=0")
+            cluster.configure("worker.replicas=0", safe=False)
             cluster.empty_database()
             cluster.query(
                 "INSERT INTO events (name, capacity, reserved)"
@@ -34,7 +34,10 @@ with fake_github(cluster):  # stopped workers must not open a real issue
                 f" generate_series(1, {BACKLOG}) n;"
                 "ANALYZE"
             )
-            cluster.configure(f"worker.replicas={replicas}", f"worker.concurrency={concurrency}")
+            # No test orders. They would delay the measurement.
+            cluster.configure(
+                f"worker.replicas={replicas}", f"worker.concurrency={concurrency}", safe=False
+            )
             start, before = finished()
             time.sleep(SECONDS)
             cpu = cluster.kubectl(
@@ -50,6 +53,8 @@ with fake_github(cluster):  # stopped workers must not open a real issue
             )
     finally:
         cluster.configure(
-            f"worker.replicas={normal['replicas']}", f"worker.concurrency={normal['concurrency']}"
+            f"worker.replicas={normal['replicas']}",
+            f"worker.concurrency={normal['concurrency']}",
+            safe=False,
         )
 cluster.check_seats()

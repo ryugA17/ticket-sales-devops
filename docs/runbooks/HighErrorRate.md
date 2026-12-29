@@ -10,7 +10,7 @@
 
 ## Mitigate
 
-1. If it started with a deploy, roll back.
+1. If it started with a deploy, see the newest line of `helm history tickets`. *Rollback* means that the test orders failed and Helm already brought the last release back. The alert ends a few minutes later. If there is no rollback, do it yourself.
 2. If replies are 503, check `postgres-0` and the *Database connections* panel.
 
 ## Roll back

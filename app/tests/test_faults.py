@@ -41,7 +41,7 @@ class FakeCluster:
     def values(self, part):
         return self.all_values()[part]
 
-    def configure(self, *settings, note=""):
+    def configure(self, *settings, note="", safe=True):
         changes = dict(s.split("=") for s in settings)
         if "api.poolSize" in changes:
             changes["api.poolSize"] = int(changes["api.poolSize"])
@@ -159,3 +159,16 @@ def test_a_rehearsal_goes_back_to_its_own_fake_github(cluster):
     faults.start(cluster, "bad-release")
     faults.clear(cluster)
     assert cluster.values("incidentBot")["repository"] == "check/1"
+
+
+def test_a_failed_deploy_goes_back_only_to_a_real_release(cluster):
+    assert faults.can_go_back(cluster)
+    cluster.configure("image.tag=build-2")
+    cluster.status = "failed"
+    assert faults.can_go_back(cluster)  # Helm takes the one before it
+    cluster.status = "deployed"
+    cluster.configure("incidentBot.repository=check/1")
+    assert not faults.can_go_back(cluster)
+    cluster.configure("incidentBot.repository=me/shop")
+    faults.start(cluster, "connections")
+    assert not faults.can_go_back(cluster)

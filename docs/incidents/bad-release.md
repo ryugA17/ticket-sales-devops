@@ -1,6 +1,6 @@
 # Incident drill: a bad release returns errors
 
-Issue: [#10](https://github.com/ryugA17/ticket-sales-devops/issues/10). Severity: SEV2. Local cluster, 28 December 2026 UTC. Repeat it with `make drill NAME=bad-release`.
+Issue: [#10](https://github.com/ryugA17/ticket-sales-devops/issues/10). Severity: SEV2. Local cluster, 28 December 2026 UTC. Since the fix below, `make drill NAME=bad-release` shows the automatic rollback.
 
 ## Summary
 
@@ -44,4 +44,24 @@ The release wrote to the column `buyer_id`, which does not exist. The health che
 
 | Action | Issue | Done |
 | --- | --- | --- |
-| Place a test order after each deploy, and roll back if it fails | [#17](https://github.com/ryugA17/ticket-sales-devops/issues/17) | No |
+| Place a test order after each deploy, and roll back if it fails | [#17](https://github.com/ryugA17/ticket-sales-devops/issues/17) | Yes |
+
+## The drill again, with test orders
+
+Each deploy now places 5 test orders. If one fails, Helm brings the last release back. Same fault and same load of 20 users.
+
+| | Before, [#10](https://github.com/ryugA17/ticket-sales-devops/issues/10) | Rehearsal, fake GitHub | After, [#23](https://github.com/ryugA17/ticket-sales-devops/issues/23) |
+| --- | --- | --- | --- |
+| Who repaired it | The script, with the runbook | Helm | Helm |
+| Until the test orders failed | There were none | 55 s | 54 s |
+| Until the issue opened | 96 s | 106 s | 107 s |
+| Time to recover | 225 s | 175 s | 177 s |
+| Failed requests before retries | 17,665 of 51,563 | 8,697 of 42,375 | 8,358 of 45,386 |
+| First to last failed request | 106 s | 53 s | 51 s |
+| Buyers with no order after one retry | 17,661 | 8,696 | 8,352 |
+| Accepted orders lost | 0 | 0 | 0 |
+
+29 December 2026, one run each. About half as many requests fail. Two things did not get better:
+
+- **Buyers still get errors for about 50 seconds.** Helm places the test orders only when every pod is new, and by then buyers already use them. Testing one new pod before it gets buyers would avoid this. That is not built.
+- **The issue does not open sooner.** The alert waits for a full minute of errors, as before.

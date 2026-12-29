@@ -82,7 +82,7 @@ if "--cluster" in sys.argv:
             cluster.configure("api.autoscaling.enabled=false", f"api.replicas={replicas}")
             measure(cluster, LIMITS_MS[replicas])
     finally:
-        cluster.configure("api.autoscaling.enabled=true", "api.replicas=2")
+        cluster.configure("api.autoscaling.enabled=true", "api.replicas=2", safe=False)
 else:
     with running("baseline", 18003, 15435) as stack:
         measure(stack, 500)

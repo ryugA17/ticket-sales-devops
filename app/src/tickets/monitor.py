@@ -16,7 +16,7 @@ from prometheus_client.registry import Collector
 from tickets.config import Settings
 from tickets.db import CONNECTION
 from tickets.http import serving
-from tickets.orders import seat_mismatches
+from tickets.orders import TEST_EVENT, seat_mismatches
 
 
 def _query(conn: psycopg.Connection) -> tuple:
@@ -27,7 +27,8 @@ def _query(conn: psycopg.Connection) -> tuple:
         "SELECT count(*), coalesce(extract(epoch FROM now() - min(created_at)), 0),"
         " (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'),"
         " current_setting('max_connections')::int"
-        " FROM orders WHERE status = 'pending'"
+        " FROM orders WHERE status = 'pending' AND event_id <> %s",
+        (TEST_EVENT,),
     ).fetchone()
     return mismatches, seconds, *row
 

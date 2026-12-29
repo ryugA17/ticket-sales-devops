@@ -12,7 +12,7 @@ from tickets import payments
 from tickets.config import Settings
 from tickets.db import create_pool
 from tickets.http import serving
-from tickets.orders import Order, claim_next, finish
+from tickets.orders import TEST_EVENT, Order, claim_next, finish
 
 MAX_ATTEMPTS = 5
 IDLE_SECONDS = 0.2
@@ -96,10 +96,15 @@ class Worker:
 
     def _process(self, order: Order) -> None:
         # No connection is held during the payment.
-        result = "cancelled" if order.attempts > MAX_ATTEMPTS else self._pay(order.id)
+        test = order.event_id == TEST_EVENT  # no payment, and not a sale in the metrics
+        if order.attempts > MAX_ATTEMPTS:
+            result = "cancelled"
+        else:
+            result = "paid" if test else self._pay(order.id)
         with self._pool.connection() as conn:
             stored = payments.record(conn, order.id, result)
-            if finish(conn, order.id, "confirmed" if stored == "paid" else "failed"):
+            finished = finish(conn, order.id, "confirmed" if stored == "paid" else "failed")
+            if finished and not test:
                 PAYMENTS.labels(stored).inc()
 
     def run(self) -> None:

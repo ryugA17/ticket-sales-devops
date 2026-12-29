@@ -2,6 +2,7 @@
 
 uv run python checks/faults.py start bad-release|connections|worker-stop|node-lost
 uv run python checks/faults.py clear
+uv run python checks/faults.py can-go-back   may Helm undo a failed deploy? For deploy/up.sh
 uv run python checks/faults.py unlock   after a Helm that was killed halfway, for deploy/up.sh
 """
 
@@ -14,6 +15,7 @@ from cluster import Cluster, load_image
 NOTE = "TEST, never roll back to this: a fault for a drill"
 BAD_TAG = "release-2027-01"
 BAD_POOL = 40
+WORKED = ("superseded", "deployed")
 # A column that does not exist. The health checks do not write an order, so they pass.
 BAD_RELEASE = """
 FROM tickets:{tag}
@@ -50,7 +52,9 @@ def bad_release(cluster: Cluster) -> None:
 def connections(cluster: Cluster) -> None:
     """A well meant change before a big sale: more pods with bigger pools."""
     if cluster.values("api")["poolSize"] != BAD_POOL:
-        cluster.configure(f"api.poolSize={BAD_POOL}", "api.autoscaling.minReplicas=6", note=NOTE)
+        # Someone in a hurry, without the test orders that a deploy places.
+        settings = [f"api.poolSize={BAD_POOL}", "api.autoscaling.minReplicas=6"]
+        cluster.configure(*settings, note=NOTE, safe=False)
 
 
 def worker_stop(cluster: Cluster) -> None:
@@ -125,7 +129,7 @@ def last_good(cluster: Cluster) -> str:
     repository = cluster.values("incidentBot")["repository"]
     real = None
     for release in reversed(history(cluster)):
-        if release["status"] in ("superseded", "deployed"):
+        if release["status"] in WORKED:
             values = cluster.all_values(release["revision"])
             if is_fault(values):
                 continue
@@ -137,6 +141,17 @@ def last_good(cluster: Cluster) -> str:
     if real:
         return real
     raise NoGoodRelease("Helm has no good release left to go back to. Run `make up`.")
+
+
+def can_go_back(cluster: Cluster) -> bool:
+    """`helm --rollback-on-failure` takes the newest release that worked, whatever is in it."""
+    for release in reversed(history(cluster)):
+        if release["status"] in WORKED:
+            values = cluster.all_values(release["revision"])
+            return not is_fault(values) and not values["incidentBot"]["repository"].startswith(
+                "check/"
+            )
+    return False
 
 
 def roll_back(cluster: Cluster, *flags: str) -> None:
@@ -180,13 +195,20 @@ def clear(cluster: Cluster) -> None:
 def main(*arguments: str) -> None:
     match arguments:
         case ["start", name] if name in FAULTS:
-            start(Cluster(), name)
+            try:
+                start(Cluster(), name)
+            except subprocess.CalledProcessError as error:
+                if name != "bad-release" or error.cmd[0] != "helm":
+                    raise
+                sys.exit("The test orders failed, and Helm brought the last release back.")
             print(f"Started: {name}. Undo it with `make fault-clear`.")
         case ["clear"]:
             clear(cluster := Cluster())
             if cluster.values("incidentBot")["repository"].startswith("check/"):
                 sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
+        case ["can-go-back"]:
+            print("yes" if can_go_back(Cluster()) else "no")
         case ["unlock"]:
             # `make up` installs the new code next and waits for that, so any older release will do.
             try:

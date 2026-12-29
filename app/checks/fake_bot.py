@@ -57,6 +57,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             f"incidentBot.repository={repository}",
             "incidentBot.tokenSecret=fake-github",
             note="TEST, never roll back to this: the incident bot uses a fake GitHub",
+            safe=False,  # the bot is not part of the shop, and a fault may still be there
         )
         _wait_until_quiet("GitHubTokenRejected")  # the fake GitHub ends it
         yield github, repository
@@ -68,7 +69,8 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
             # If this fails, the bot stays on the fake GitHub. Otherwise it would find the faults
             # in the history and report them for real.
             forget_faults(cluster, normal["repository"])
-            cluster.configure(*(f"incidentBot.{key}={value}" for key, value in normal.items()))
+            settings = [f"incidentBot.{key}={value}" for key, value in normal.items()]
+            cluster.configure(*settings, safe=False)
             cluster.kubectl("delete", "secret", "fake-github")
             github.close()
 
@@ -102,12 +104,12 @@ def _wait_until_quiet(alert: str = "") -> None:
     """Wait until this alert no longer fires, or until no alert fires or is about to."""
     with prometheus() as prom:
         deadline = time.monotonic() + 300
-        while active := prom.firing() & {alert} if alert else _active(prom):
+        while active := prom.firing() & {alert} if alert else active_alerts(prom):
             assert time.monotonic() < deadline, f"still active: {active}"
             time.sleep(2)
 
 
-def _active(prom: Prometheus) -> set[str]:
+def active_alerts(prom: Prometheus) -> set[str]:
     names = {metric["alertname"] for metric, _ in prom.query("ALERTS")}
     # Without the heartbeat, Prometheus has not evaluated its rules yet.
     return names - {"AlwaysFiring"} if "AlwaysFiring" in names else {"no heartbeat"}
