@@ -9,7 +9,7 @@ CHART = Path(__file__).parents[2] / "deploy" / "chart"
 POSTGRES_LIMIT = 100  # the default, which the chart does not change
 RESERVED = 3  # kept by Postgres for superusers, also a default
 ADMINS = 3
-MIGRATION = 1
+MIGRATION = 1  # or the test orders, which come after it
 MONITOR = 2  # one for each reading, and two pods during a rollout
 
 
