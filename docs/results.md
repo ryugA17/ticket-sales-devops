@@ -380,7 +380,7 @@ The local cluster, with real faults during sales and real GitHub issues. Each ro
 
 The node was stopped cleanly with `docker stop`, which is not a power cut. Why the second backlog took longer to clear is unexplained. The time to detect ends when GitHub created the issue. An earlier version of this table had 4 to 10 seconds more, because the script saw each issue later.
 
-The targets are 5 minutes to detect and 15 minutes to recover. No drill missed them. Each drill opened an issue, and every issue closed. The seat counts were correct each time. The connection drill ran with 200 users and the others with 20.
+The targets are 5 minutes to detect and 15 minutes to recover. No drill missed them. Each drill opened an issue, and every issue closed. The fix added an alert that names the missing connections. In 2 of 3 later rehearsals it was the second alert, after HighLatency. The seat counts were correct each time. The connection drill ran with 200 users and the others with 20.
 
 A failed request is not a lost order. The buyer got no order and no seat was taken. In the bad release drill 17,661 buyers had no order after one retry, and in the connection drill 32 and 9.
 
@@ -388,7 +388,7 @@ A failed request is not a lost order. The buyer got no order and no seat was tak
 
 **Other checks on the final code**
 
-- All tests pass. One full run in the first round had one failure, and its name was not kept. In 20 more full runs, all started in the background, the same single test failed every time: `test_the_sale_always_ends[SIGINT--2]`. A shell starts background jobs with Ctrl+C ignored, and the test needs Ctrl+C. It failed in 5 of 5 background runs and passed in 5 of 5 foreground runs. The first failure was also a background run, so this explains it. The test is fixed. The product was not affected.
+- All 150 tests pass, and 20 of 20 full background runs passed after the fix below, with the 148 tests of that time. One full run in the first round had one failure, and its name was not kept. In 20 more full runs, all started in the background, the same single test failed every time: `test_the_sale_always_ends[SIGINT--2]`. A shell starts background jobs with Ctrl+C ignored, and the test needs Ctrl+C. It failed in 5 of 5 background runs and passed in 5 of 5 foreground runs. The first failure was also a background run, so this explains it. The test is fixed. The product was not affected.
 - Every fault can be started twice and cleared twice on the cluster. A drill that is killed puts the system back.
 - Every alert fired for its real fault and cleared. DatabaseConnectionsHigh is not in `make alerts`. Its real fault is the connection drill.
 - A normal run, a deploy and a rollback raised no alert, with 36,317 orders, 0 failed requests and 0 lost orders.

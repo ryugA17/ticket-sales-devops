@@ -4,7 +4,7 @@ Issue: [#11](https://github.com/ryugA17/ticket-sales-devops/issues/11). Severity
 
 ## Summary
 
-A change for a big sale used up every database connection. Orders fell from 1,434 to 190 per second and some failed. A rollback ended it. The first issue did not name the cause. After a fix, the drill was run again and it did.
+A change for a big sale used up every database connection. Orders fell from 1,434 to 190 per second and some failed. A rollback ended it. The first issue did not name the cause. After a fix, the drill was run again and the first issue named it. In later rehearsals it was sometimes the second alert.
 
 ## Timeline
 
@@ -64,4 +64,4 @@ Postgres accepts 100 connections. The API pods alone could now use 246. A test c
 | Accepted orders lost | 0 | 0 of 194,621 |
 | Issues opened | 2 | 3, also OrderBacklog and HighLatency |
 
-One run each. The fix makes the cause visible. The alert that names it is not always the first one. In 1 of 2 later rehearsals HighLatency came first and DatabaseConnectionsHigh second. In that run Helm also gave up after 3 minutes, because the new pods used up the connections. It does not make the outage shorter or smaller, and the differences in time are not a trend.
+One run each. The fix makes the cause visible. The alert that names it is not always the first one. In 2 of 3 later rehearsals HighLatency came first and DatabaseConnectionsHigh second. The runbook of HighLatency starts with the database connections, so it still leads to the cause. In one of these runs Helm also gave up after 3 minutes. It does not make the outage shorter or smaller, and the differences in time are not a trend.
