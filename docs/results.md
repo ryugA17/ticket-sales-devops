@@ -398,3 +398,29 @@ A failed request is not a lost order. The buyer got no order and no seat was tak
 - The first rehearsal of the bad release rolled the bot back to the real GitHub and opened a real issue, [#9](https://github.com/ryugA17/ticket-sales-devops/issues/9). A rehearsal now rolls back to the release with the fake one.
 - The first rehearsal of the lost node stopped a node without an API pod, so it proved little. The drill now spreads the pods first.
 - The first version of `make fault-clear` saved the number of the good release. A review showed that it could later undo a newer deploy. It now looks for the release of the drill in the Helm history.
+
+## Test orders after each deploy, 29 December 2026
+
+The local cluster. After each install and upgrade, Helm runs a job that places 5 orders through the API and waits until a worker has paid them. If one fails or 30 seconds pass, Helm brings the last release back.
+
+**The bad release drill, before and after.** The same fault and the same 20 users. One real run each, and one rehearsal after the change.
+
+| | Before | After | Rehearsal after |
+| --- | --- | --- | --- |
+| Failed requests before retries | 17,665 of 51,563 | 8,358 of 45,386 | 8,697 of 42,375 |
+| Bad release noticed | 96 s, by the alert | 54 s, by the test orders | 55 s, by the test orders |
+| Issue opened | 96 s | 107 s | 106 s |
+| Recovered | 225 s | 177 s | 175 s |
+| Accepted orders lost | 0 | 0 | 0 |
+
+Buyers still see errors for about 50 seconds, because the test orders come after the rollout. The issue does not open sooner. The [report](incidents/bad-release.md#the-drill-again-with-test-orders) has the details.
+
+@@GOOD@@
+
+**What test orders do not touch.** They belong to event 0, which is not for sale. A request for it needs a key that only the cluster knows, and everyone else gets a 404. The sales metrics, the backlog, the seat check and the alerts leave the event out. The job removes its orders when it ends. A test checks each of these points.
+
+**Limits**
+
+- `helm upgrade --no-hooks` skips the test orders. `make prepare-sale`, `make end-sale` and some checks do that, because they change no code.
+- The first install has no release to go back to, so a failure leaves it as it is.
+- The payments are simulated, and a test order skips even that. A broken payment provider would not be noticed.

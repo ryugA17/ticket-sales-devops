@@ -18,7 +18,7 @@ if ! [[ $PODS =~ ^[1-9][0-9]*$ ]] || ((PODS > MAXIMUM)); then
 fi
 helm --kube-context kind-tickets upgrade tickets deploy/chart --reuse-values \
   --set api.autoscaling.minReplicas="$PODS" --wait --wait-for-jobs --timeout 3m \
-  --no-hooks >/dev/null # not a new release, so no test orders
+  --rollback-on-failure --no-hooks >/dev/null # the same code, so no test orders
 for _ in $(seq 90); do
   READY=$(k get deploy api -o jsonpath='{.status.readyReplicas}')
   if ((${READY:-0} >= PODS)); then

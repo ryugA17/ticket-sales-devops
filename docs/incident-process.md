@@ -55,6 +55,10 @@ If you delete an issue on GitHub, the bot leaves it deleted.
 
 The checks that cause faults or an overload, such as `make alerts` and `make capacity`, send the bot to a fake GitHub while they run. They open no real issue. If one is killed, run `make up`. `make incidents` refuses to start while the outside check runs. Other tests that stop part of the system for longer, such as a drill, do open issues.
 
+## After a deploy
+
+Each deploy places 5 test orders. If they fail, `make up` ends with an error, prints the log of the job, and Helm brings the last release back. `helm history tickets` then shows *Rollback* in the newest line. The alert HighErrorRate can still open an issue for the errors in between.
+
 ## Drills
 
 A drill causes a real fault during sales and is repaired with the runbook only. The reports are in [incidents](incidents).

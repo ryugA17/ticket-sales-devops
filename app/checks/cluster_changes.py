@@ -140,7 +140,7 @@ wait_until(lambda: len(ready_workers()) == wanted, 60)
 healthy = ready_workers()
 good = str(newest_release()["revision"])
 try:
-    cluster.configure("worker.concurrency=0", timeout="60s")
+    cluster.configure("worker.concurrency=0", timeout="20s")  # longer would raise an alert
     raise AssertionError("Helm reported success for a broken worker")
 except subprocess.CalledProcessError:
     print("   Helm reported the failure")

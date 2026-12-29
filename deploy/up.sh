@@ -69,8 +69,13 @@ fi
 # Helm places test orders at the end. If they fail, the last release comes back, unless there is
 # none or it is one of a drill or a check.
 ROLLBACK=()
-if helm status tickets >/dev/null 2>&1 && (cd app && uv run python checks/faults.py is-good); then
-  ROLLBACK=(--rollback-on-failure)
+if helm status tickets >/dev/null 2>&1; then
+  CAN_GO_BACK=$(cd app && uv run python checks/faults.py can-go-back)
+  if [[ $CAN_GO_BACK == yes ]]; then
+    ROLLBACK=(--rollback-on-failure)
+  else
+    echo "The last release is one of a drill or a check, so a failed deploy is not rolled back."
+  fi
 fi
 if ! helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "${ROLLBACK[@]}" "$@" >/dev/null; then

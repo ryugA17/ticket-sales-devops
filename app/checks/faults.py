@@ -2,7 +2,7 @@
 
 uv run python checks/faults.py start bad-release|connections|worker-stop|node-lost
 uv run python checks/faults.py clear
-uv run python checks/faults.py is-good  exit 0 if a failed deploy may go back to this release
+uv run python checks/faults.py can-go-back   may Helm undo a failed deploy? For deploy/up.sh
 uv run python checks/faults.py unlock   after a Helm that was killed halfway, for deploy/up.sh
 """
 
@@ -15,6 +15,7 @@ from cluster import Cluster, load_image
 NOTE = "TEST, never roll back to this: a fault for a drill"
 BAD_TAG = "release-2027-01"
 BAD_POOL = 40
+WORKED = ("superseded", "deployed")
 # A column that does not exist. The health checks do not write an order, so they pass.
 BAD_RELEASE = """
 FROM tickets:{tag}
@@ -128,7 +129,7 @@ def last_good(cluster: Cluster) -> str:
     repository = cluster.values("incidentBot")["repository"]
     real = None
     for release in reversed(history(cluster)):
-        if release["status"] in ("superseded", "deployed"):
+        if release["status"] in WORKED:
             values = cluster.all_values(release["revision"])
             if is_fault(values):
                 continue
@@ -140,6 +141,17 @@ def last_good(cluster: Cluster) -> str:
     if real:
         return real
     raise NoGoodRelease("Helm has no good release left to go back to. Run `make up`.")
+
+
+def can_go_back(cluster: Cluster) -> bool:
+    """`helm --rollback-on-failure` takes the newest release that worked, whatever is in it."""
+    for release in reversed(history(cluster)):
+        if release["status"] in WORKED:
+            values = cluster.all_values(release["revision"])
+            return not is_fault(values) and not values["incidentBot"]["repository"].startswith(
+                "check/"
+            )
+    return False
 
 
 def roll_back(cluster: Cluster, *flags: str) -> None:
@@ -195,10 +207,8 @@ def main(*arguments: str) -> None:
             if cluster.values("incidentBot")["repository"].startswith("check/"):
                 sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
-        case ["is-good"]:
-            newest, values = history(cluster := Cluster())[-1], cluster.all_values()
-            fake = values["incidentBot"]["repository"].startswith("check/")
-            sys.exit(newest["status"] != "deployed" or is_fault(values) or fake)
+        case ["can-go-back"]:
+            print("yes" if can_go_back(Cluster()) else "no")
         case ["unlock"]:
             # `make up` installs the new code next and waits for that, so any older release will do.
             try:
