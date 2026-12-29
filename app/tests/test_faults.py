@@ -134,7 +134,7 @@ def test_clear_does_not_touch_a_helm_that_still_runs(cluster, monkeypatch):
     monkeypatch.setattr(faults.subprocess, "run", lambda *_, **__: SimpleNamespace(returncode=0))
     cluster.configure("image.tag=build-2")
     cluster.status = "pending-upgrade"
-    with pytest.raises(SystemExit, match="Another Helm"):
+    with pytest.raises(RuntimeError, match="Another Helm"):
         faults.clear(cluster)
 
 

@@ -132,7 +132,7 @@ def last_good(cluster: Cluster) -> str:
                 real = real or str(release["revision"])
     if real:
         return real
-    sys.exit("Helm has no good release left to go back to. Run `make up`.")
+    raise RuntimeError("Helm has no good release left to go back to. Run `make up`.")
 
 
 def roll_back(cluster: Cluster, *flags: str) -> None:
@@ -140,7 +140,7 @@ def roll_back(cluster: Cluster, *flags: str) -> None:
         # The same status as a Helm that was killed.
         busy = subprocess.run(["pgrep", "-x", "helm"], stdout=subprocess.DEVNULL, check=False)
         if busy.returncode == 0:
-            sys.exit("Another Helm command is running. Wait for it, then try again.")
+            raise RuntimeError("Another Helm command is running. Wait for it, then try again.")
     cluster.helm("rollback", "tickets", last_good(cluster), "--timeout", "3m", *flags)
 
 
@@ -173,8 +173,8 @@ def clear(cluster: Cluster) -> None:
         spread(cluster)
 
 
-if __name__ == "__main__":
-    match sys.argv[1:]:
+def main(*arguments: str) -> None:
+    match arguments:
         case ["start", name] if name in FAULTS:
             start(Cluster(), name)
             print(f"Started: {name}. Undo it with `make fault-clear`.")
@@ -187,3 +187,10 @@ if __name__ == "__main__":
             roll_back(Cluster())  # `make up` installs the new code next, and waits for that
         case _:
             sys.exit(f"usage: make fault NAME={'|'.join(FAULTS)}, or make fault-clear")
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except RuntimeError as error:
+        sys.exit(str(error))

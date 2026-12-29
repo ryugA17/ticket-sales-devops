@@ -120,7 +120,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
     )
     timeline: list[tuple[float, str]] = []
     opened = cleared = None
-    problem: BaseException | None = None  # raised after the report, which matters most then
+    problem: Exception | None = None  # raised after the report, which matters most then
     if name == "node-lost":
         faults.spread(cluster)
         both = set(faults.nodes_of(cluster, "api")) == set(faults.app_nodes(cluster))
@@ -161,7 +161,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                 )
                 timeline.append((closed, "Every issue is closed"))
                 time.sleep(15)
-            except (Exception, SystemExit) as error:
+            except Exception as error:
                 problem = error
         try:
             wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=300)
