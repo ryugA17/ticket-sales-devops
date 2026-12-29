@@ -2,6 +2,7 @@
 
 uv run python checks/faults.py start bad-release|connections|worker-stop|node-lost
 uv run python checks/faults.py clear
+uv run python checks/faults.py is-good  exit 0 if a failed deploy may go back to this release
 uv run python checks/faults.py unlock   after a Helm that was killed halfway, for deploy/up.sh
 """
 
@@ -194,6 +195,10 @@ def main(*arguments: str) -> None:
             if cluster.values("incidentBot")["repository"].startswith("check/"):
                 sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
+        case ["is-good"]:
+            newest, values = history(cluster := Cluster())[-1], cluster.all_values()
+            fake = values["incidentBot"]["repository"].startswith("check/")
+            sys.exit(newest["status"] != "deployed" or is_fault(values) or fake)
         case ["unlock"]:
             # `make up` installs the new code next and waits for that, so any older release will do.
             try:

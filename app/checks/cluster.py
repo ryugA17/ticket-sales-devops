@@ -73,7 +73,8 @@ class Cluster:
     ) -> None:
         """Change chart values, keep the rest, and wait for the rollout.
 
-        A safe change places test orders at the end, and Helm rolls it back if they fail.
+        A safe change places test orders at the end, and Helm rolls it back if they fail. Do not
+        use it to clean up, or a failure brings back what should go away.
         """
         flags = [flag for setting in settings for flag in ("--set", setting)]
         self.helm(

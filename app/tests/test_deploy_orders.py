@@ -37,6 +37,18 @@ def test_a_good_release_passes_and_leaves_nothing(database_url, db, new_event, s
     place_test_orders(database_url, api, seconds=10)  # the next deploy
 
 
+def test_a_buyer_cannot_order_for_the_test_event(database_url, db, start):
+    _api, api = start("api")
+    start("worker", PAYMENT_SECONDS="0")
+    place_test_orders(database_url, api, seconds=10)  # creates the event
+    order = {"event_id": TEST_EVENT, "user_id": "ana"}
+    for guess in ({}, {"Test-Order": "guess"}):
+        reply = httpx.post(f"{api}/orders", json=order, headers={"Idempotency-Key": "k"} | guess)
+        assert reply.status_code == 404
+    assert leftovers(db) == (0, 0)
+    assert 'route="/orders",status="404"' in metrics(api)
+
+
 def test_a_release_that_cannot_store_orders_fails(database_url, db, start):
     _api, api = start("api")
     db.execute("ALTER TABLE orders RENAME COLUMN user_id TO buyer_id")

@@ -73,7 +73,7 @@ finally:
     stop.set()
     load.join()
     # An odd number of rollbacks ends on the smaller pools.
-    cluster.configure(*normal)
+    cluster.configure(*normal, safe=False)
 
 print(f"{ROLLBACKS} rollbacks, requests sent {dict(sent)}, retries off")
 print(f"failed requests: {len(failures)}")

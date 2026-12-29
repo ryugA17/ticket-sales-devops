@@ -12,7 +12,7 @@ import uuid
 
 import psycopg
 
-from tickets.orders import TEST_EVENT
+from tickets.orders import TEST_EVENT, test_order_key
 
 # Each order opens a new connection, so several API pods get one.
 ORDERS = 5
@@ -28,7 +28,8 @@ def place_test_orders(database_url: str, api_url: str, seconds: float) -> None:
             (TEST_EVENT,),
         )
         try:
-            orders = [_place_order(api_url) for _ in range(ORDERS)]
+            key = test_order_key(database_url)
+            orders = [_place_order(api_url, key) for _ in range(ORDERS)]
             # Real orders may be waiting. A deploy that ends a backlog must not fail because of it.
             conn.execute(
                 "UPDATE orders SET created_at = 'epoch' WHERE event_id = %s", (TEST_EVENT,)
@@ -49,9 +50,13 @@ def place_test_orders(database_url: str, api_url: str, seconds: float) -> None:
             _remove_orders(conn)
 
 
-def _place_order(api_url: str) -> str:
+def _place_order(api_url: str, key: str) -> str:
     body = json.dumps({"event_id": TEST_EVENT, "user_id": "deploy"}).encode()
-    headers = {"Content-Type": "application/json", "Idempotency-Key": f"deploy-{uuid.uuid4()}"}
+    headers = {
+        "Content-Type": "application/json",
+        "Idempotency-Key": f"deploy-{uuid.uuid4()}",
+        "Test-Order": key,
+    }
     return _call(urllib.request.Request(f"{api_url}/orders", body, headers))["id"]  # noqa: S310
 
 

@@ -1,3 +1,4 @@
+import hmac
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -57,6 +58,7 @@ def _view(order: orders.Order) -> OrderView:
 def create_app(settings: Settings) -> FastAPI:
     pool = create_pool(settings)
     readiness_pool = create_readiness_pool(settings)
+    test_order_key = orders.test_order_key(settings.database_url).encode()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -102,8 +104,12 @@ def create_app(settings: Settings) -> FastAPI:
         request: Request,
         response: Response,
         idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
+        test_order: Annotated[str, Header(max_length=200)] = "",
     ) -> OrderView:
-        request.state.test_order = new.event_id == orders.TEST_EVENT
+        if new.event_id == orders.TEST_EVENT:
+            if not hmac.compare_digest(test_order.encode(), test_order_key):
+                raise HTTPException(404, "event not found")
+            request.state.test_order = True
         try:
             with pool.connection() as conn:
                 order, created = orders.create_order(

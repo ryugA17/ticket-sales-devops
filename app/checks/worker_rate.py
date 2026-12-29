@@ -53,6 +53,8 @@ with fake_github(cluster):  # stopped workers must not open a real issue
             )
     finally:
         cluster.configure(
-            f"worker.replicas={normal['replicas']}", f"worker.concurrency={normal['concurrency']}"
+            f"worker.replicas={normal['replicas']}",
+            f"worker.concurrency={normal['concurrency']}",
+            safe=False,
         )
 cluster.check_seats()

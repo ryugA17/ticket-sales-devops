@@ -311,7 +311,7 @@ def payments_failing(share: float) -> Iterator[None]:
     try:
         yield
     finally:
-        cluster.configure("worker.paymentFailRate=0")
+        cluster.configure("worker.paymentFailRate=0", safe=False)
 
 
 def main() -> None:

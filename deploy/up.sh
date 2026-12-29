@@ -7,6 +7,11 @@ CLUSTER=tickets
 export HELM_KUBECONTEXT=kind-$CLUSTER
 k() { kubectl --context "kind-$CLUSTER" "$@"; }
 
+if [[ $(helm version --short) != v4.* ]]; then
+  echo "This needs Helm 4, for --rollback-on-failure." >&2
+  exit 1
+fi
+
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   kind create cluster --config deploy/kind.yaml --wait 180s
 fi
@@ -61,15 +66,18 @@ metadata: {name: api, namespace: default}
 spec: {replicas: $(k get deploy api -o jsonpath='{.spec.replicas}')}
 EOF
 fi
-# Helm places test orders at the end. If they fail, the last release comes back. The first
-# install has none, so it stays as it is.
+# Helm places test orders at the end. If they fail, the last release comes back, unless there is
+# none or it is one of a drill or a check.
 ROLLBACK=()
-if helm status tickets >/dev/null 2>&1; then ROLLBACK=(--rollback-on-failure); fi
+if helm status tickets >/dev/null 2>&1 && (cd app && uv run python checks/faults.py is-good); then
+  ROLLBACK=(--rollback-on-failure)
+fi
 if ! helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
   --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "${ROLLBACK[@]}" "$@" >/dev/null; then
   echo "The deploy failed. If the test orders ran, they say:" >&2
   k logs job/test-orders >&2 || true
   helm history tickets --max 3 >&2
+  ((${#ROLLBACK[@]})) || echo "Nothing was rolled back. Fix the code, or run make fault-clear." >&2
   exit 1
 fi
 # Alerts during the first install are normal. The bot gets its token after it forgot them. The

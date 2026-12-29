@@ -49,7 +49,7 @@ def oldest_pending() -> float:
     return float(
         cluster.query(
             "SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)"
-            " FROM orders WHERE status = 'pending'"
+            " FROM orders WHERE status = 'pending' AND event_id <> 0"  # not the test orders
         )[0][0]
     )
 
@@ -119,6 +119,10 @@ assert image == f"tickets:deploy-{run_id}"
 assert jobs == "1"
 
 
+def newest_release() -> dict:
+    return json.loads(cluster.helm("history", "tickets", "--max", "1", "-o", "json"))[0]
+
+
 def ready_workers() -> set[str]:
     pods = json.loads(
         cluster.kubectl("get", "pods", "-l", "app.kubernetes.io/component=worker", "-o", "json")
@@ -134,16 +138,18 @@ print("== deploy a worker that crashes on startup")
 wanted = int(cluster.kubectl("get", "deploy/worker", "-o", "jsonpath={.spec.replicas}"))
 wait_until(lambda: len(ready_workers()) == wanted, 60)
 healthy = ready_workers()
+good = str(newest_release()["revision"])
 try:
-    cluster.configure("worker.concurrency=0", timeout="20s")
+    cluster.configure("worker.concurrency=0", timeout="60s")
     raise AssertionError("Helm reported success for a broken worker")
 except subprocess.CalledProcessError:
     print("   Helm reported the failure")
-still = ready_workers()
-newest = json.loads(cluster.helm("history", "tickets", "--max", "1", "-o", "json"))[0]
+finally:
+    still, newest = ready_workers(), newest_release()
+    if newest["status"] != "deployed" or not cluster.values("worker")["concurrency"]:
+        cluster.helm("rollback", "tickets", good, "--wait", "--wait-for-jobs", "--timeout", "3m")
 print(f"   healthy workers before {len(healthy)}, the same ones after it {len(still & healthy)}")
 print(f"   newest release: {newest['status']}, {newest['description']}")
 assert still == healthy
-assert newest["status"] == "deployed"
-assert cluster.values("worker")["concurrency"] > 0
+assert (newest["status"], newest["description"]) == ("deployed", f"Rollback to {good}")
 print("PASS")

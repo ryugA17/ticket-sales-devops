@@ -1,5 +1,6 @@
 """The order rules. Every change to a seat count happens here."""
 
+import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,11 @@ Status = Literal["pending", "confirmed", "failed"]
 
 # The event of the orders that a deploy places to test itself. Real events start at 1.
 TEST_EVENT = 0
+
+
+def test_order_key(database_url: str) -> str:
+    """Only a deploy may order for the test event. Like the API, it knows the database password."""
+    return hashlib.sha256(f"test order {database_url}".encode()).hexdigest()
 
 
 class EventNotFound(Exception):
