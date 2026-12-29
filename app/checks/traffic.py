@@ -17,6 +17,7 @@ class Traffic:
         self.users = users
         # Each first try: when it ended, how, and after how many seconds.
         self.seen: list[tuple[float, int | str, float]] = []
+        self.pause = 1  # raise it to slow every user down
         self.first_try, self.final = Counter(), Counter()
         self.accepted: set[str] = set()  # the keys of orders the API confirmed
         self._stop = threading.Event()
@@ -48,7 +49,7 @@ class Traffic:
                 self.final[result] += 1
                 if result in (200, 201):
                     self.accepted.add(key)
-                await asyncio.sleep(random.uniform(0.05, 0.15))
+                await asyncio.sleep(random.uniform(0.05, 0.15) * self.pause)
 
     async def _buy(self, client: httpx.AsyncClient, key: str) -> int | str:
         try:

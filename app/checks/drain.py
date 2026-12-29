@@ -7,7 +7,7 @@ import subprocess
 
 import faults
 from cluster import CONTEXT, Cluster
-from fake_bot import clean_up_when_stopped
+from fake_bot import clean_up_when_stopped, finish_cleanup
 from traffic import Traffic
 from watching import watching
 
@@ -37,6 +37,7 @@ try:
     assert drained.returncode == 0, drained.stderr
     assert node not in faults.nodes_of(cluster, "api") + faults.nodes_of(cluster, "worker")
 finally:
+    finish_cleanup()
     faults.clear(cluster)
 held = sum(
     'pods/"api-' in line and "disruption budget" in line for line in drained.stderr.splitlines()

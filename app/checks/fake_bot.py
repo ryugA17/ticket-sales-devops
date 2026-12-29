@@ -61,6 +61,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
         _wait_until_quiet("GitHubTokenRejected")  # the fake GitHub ends it
         yield github, repository
     finally:
+        finish_cleanup()
         try:
             _wait_until_quiet()
         finally:
@@ -87,9 +88,14 @@ def clean_up_when_stopped() -> None:
 
 
 def _stop(*_: object) -> None:
-    for name in STOP_SIGNALS:
-        signal.signal(name, signal.SIG_IGN)  # a second signal must not stop the cleanup
+    finish_cleanup()
     sys.exit("stopped")
+
+
+def finish_cleanup() -> None:
+    """From here on, a signal must not stop the cleanup halfway."""
+    for name in STOP_SIGNALS:
+        signal.signal(name, signal.SIG_IGN)
 
 
 def _wait_until_quiet(alert: str = "") -> None:

@@ -100,6 +100,10 @@ FAULTS = {
 }
 
 
+class NoGoodRelease(RuntimeError):
+    pass
+
+
 def history(cluster: Cluster) -> list[dict]:
     return json.loads(cluster.helm("history", "tickets", "-o", "json"))
 
@@ -132,7 +136,7 @@ def last_good(cluster: Cluster) -> str:
                 real = real or str(release["revision"])
     if real:
         return real
-    raise RuntimeError("Helm has no good release left to go back to. Run `make up`.")
+    raise NoGoodRelease("Helm has no good release left to go back to. Run `make up`.")
 
 
 def roll_back(cluster: Cluster, *flags: str) -> None:
@@ -184,7 +188,11 @@ def main(*arguments: str) -> None:
                 sys.exit("The incident bot still uses a fake GitHub. Run `make up`.")
             print("Everything is back to normal.")
         case ["unlock"]:
-            roll_back(Cluster())  # `make up` installs the new code next, and waits for that
+            # `make up` installs the new code next and waits for that, so any older release will do.
+            try:
+                roll_back(cluster := Cluster())
+            except NoGoodRelease:
+                cluster.helm("rollback", "tickets", "--timeout", "3m")
         case _:
             sys.exit(f"usage: make fault NAME={'|'.join(FAULTS)}, or make fault-clear")
 

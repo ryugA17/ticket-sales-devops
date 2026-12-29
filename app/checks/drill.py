@@ -22,7 +22,7 @@ from pathlib import Path
 
 import faults
 from cluster import Cluster
-from fake_bot import clean_up_when_stopped, fake_github
+from fake_bot import clean_up_when_stopped, fake_github, finish_cleanup
 from prometheus import prometheus
 from stack import ROOT
 from traffic import Traffic
@@ -119,7 +119,8 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         (i for i in issues() if i["number"] not in old), key=lambda i: i["number"]
     )
     timeline: list[tuple[float, str]] = []
-    opened = cleared = None
+    opened = cleared = oldest = last = None
+    fired, found = {}, []
     problem: Exception | None = None  # raised after the report, which matters most then
     if name == "node-lost":
         faults.spread(cluster)
@@ -136,10 +137,11 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
             try:
                 # Helm waits for a rollout, and the issue can open during that time.
                 fault = background.submit(faults.start, cluster, name)
-                opened = wait("an issue", lambda: new() or did_not_start(fault), limit=600)
+                seen = wait("an issue", lambda: new() or did_not_start(fault), limit=600)
                 if did_not_start(fault):
                     fault.result()
                 issue = new()[0]
+                opened = seen
                 if "created_at" in issue:  # GitHub shows it in the list some seconds later
                     opened = datetime.fromisoformat(issue["created_at"]).timestamp()
                 alert = re.search(r"\w+$", issue["title"])[0]
@@ -153,6 +155,8 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                     timeline += moved_pods(began)
                 timeline += [(at, f"Runs `{command}`") for at, command in repair(alert, commands)]
                 timeline.append((time.time(), "The repair is done"))
+                if name == "connections":  # now a load that the workers can finish
+                    traffic.pause = 2
                 cleared = wait("no alert fires", lambda: not prom.firing(), limit=900)
                 closed = wait(
                     "every issue closes",
@@ -165,16 +169,19 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                 problem = error
         try:
             wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=300)
+            window = f"[{int(time.time() - began)}s:5s]"
+            fired = prom.alerts_since(began, "firing")
+            oldest = prom.number(
+                f"max(max_over_time(tickets_oldest_pending_order_seconds{window}))"
+            )
+            # Another alert can start after a moment without any.
+            last = prom.number(
+                'max(max_over_time(timestamp(ALERTS{alertstate="firing", severity!="none"})'
+                f"{window}))"
+            )
+            found = new()
         except Exception as error:
             problem = problem or error
-        window = f"[{int(time.time() - began)}s:5s]"
-        fired = prom.alerts_since(began, "firing")
-        oldest = prom.number(f"max(max_over_time(tickets_oldest_pending_order_seconds{window}))")
-        # Another alert can start after a moment without any.
-        last = prom.number(
-            'max(max_over_time(timestamp(ALERTS{alertstate="firing", severity!="none"})'
-            f"{window}))"
-        )
     if cleared:
         cleared = max(cleared, last or 0)
         timeline.append((cleared, "No alert fires any more"))
@@ -192,7 +199,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
     for at, what in sorted(timeline):
         print(f"| {clock(at)} | {what} |")
     print(f"\nalerts that fired: {sorted(fired)}")
-    print("issues:", [(i["title"], i.get("html_url", i["number"])) for i in new()])
+    print("issues:", [(i["title"], i.get("html_url", i["number"])) for i in found])
     print(f"first tries: {len(during)}, failed {len(failed)}, slower than 500 ms {len(slow)}")
     print(
         f"results of first tries: {dict(traffic.first_try)}, no order after one retry: {given_up}"
@@ -247,6 +254,7 @@ def main() -> None:
             drill(name, real_incidents if real
                   else (lambda: fake.issues), real)  # fmt: skip
         finally:
+            finish_cleanup()
             faults.clear(cluster)
     print("PASS")
 
