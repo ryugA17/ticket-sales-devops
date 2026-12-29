@@ -21,6 +21,9 @@ def main() -> None:
     seed = commands.add_parser("seed", help="create an event and print its id")
     seed.add_argument("--name", default="show")
     seed.add_argument("--capacity", type=int, required=True)
+    test_orders = commands.add_parser("test-orders", help="exit 1 if orders do not work")
+    test_orders.add_argument("--api", default="http://api")
+    test_orders.add_argument("--seconds", type=float, default=30)
     args = parser.parse_args()
 
     stopping = threading.Event()
@@ -82,6 +85,11 @@ def main() -> None:
                 problems = seat_mismatches(conn)
             print(*problems or ["seat counts are correct"], sep="\n")
             sys.exit(bool(problems))
+        case "test-orders":
+            from tickets.deploy_orders import place_test_orders
+
+            place_test_orders(settings.database_url, args.api, args.seconds)
+            print("test orders passed")
         case "seed":
             with psycopg.connect(settings.database_url) as conn:
                 row = conn.execute(

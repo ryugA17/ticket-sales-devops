@@ -1,0 +1,33 @@
+{{- $ctx := merge (dict "component" "test-orders") . }}
+# Runs after each install and upgrade, once every pod is ready. If it fails, the upgrade fails,
+# and `--rollback-on-failure` brings the last release back. A failed Job stays, for its log.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: test-orders
+  labels: {{- include "tickets.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 90
+  template:
+    metadata:
+      labels: {{- include "tickets.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {{- include "tickets.podSecurity" . | nindent 8 }}
+      {{- with .Values.nodeSelector.app }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: test-orders
+          image: {{ include "tickets.image" . }}
+          args: [test-orders]
+          env: {{- include "tickets.databaseEnv" . | nindent 12 }}
+          securityContext: {{- include "tickets.containerSecurity" . | nindent 12 }}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "1", memory: 192Mi}

@@ -30,7 +30,7 @@ METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 
 class NewOrder(BaseModel):
-    event_id: int = Field(gt=0, lt=2**63)
+    event_id: int = Field(ge=orders.TEST_EVENT, lt=2**63)
     user_id: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00]+$")
 
 
@@ -78,6 +78,8 @@ def create_app(settings: Settings) -> FastAPI:
             return response
         finally:
             route = getattr(request.scope.get("route"), "path", "unmatched")
+            if getattr(request.state, "test_order", False):
+                route = "test order"  # neither a sale nor a failed request of a buyer
             method = request.method if request.method in METHODS else "other"
             labels = (method, route, str(status))
             REQUESTS.labels(*labels).inc()
@@ -97,9 +99,11 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/orders", status_code=201)
     def create_order(
         new: NewOrder,
+        request: Request,
         response: Response,
         idempotency_key: Annotated[str, Header(min_length=1, max_length=200)],
     ) -> OrderView:
+        request.state.test_order = new.event_id == orders.TEST_EVENT
         try:
             with pool.connection() as conn:
                 order, created = orders.create_order(
@@ -116,11 +120,12 @@ def create_app(settings: Settings) -> FastAPI:
         return _view(order)
 
     @app.get("/orders/{order_id}")
-    def get_order(order_id: UUID) -> OrderView:
+    def get_order(order_id: UUID, request: Request) -> OrderView:
         with pool.connection() as conn:
             order = orders.get_order(conn, order_id)
         if order is None:
             raise HTTPException(404, "order not found")
+        request.state.test_order = order.event_id == orders.TEST_EVENT
         return _view(order)
 
     @app.get("/events/{event_id}")

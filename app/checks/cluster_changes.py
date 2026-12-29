@@ -139,11 +139,11 @@ try:
     raise AssertionError("Helm reported success for a broken worker")
 except subprocess.CalledProcessError:
     print("   Helm reported the failure")
-finally:
-    still = ready_workers()
-    cluster.helm("rollback", "tickets", "--wait", "--wait-for-jobs", "--timeout", "3m")
-print(
-    f"   healthy workers before {len(healthy)}, still running during the bad release {len(still)}"
-)
+still = ready_workers()
+newest = json.loads(cluster.helm("history", "tickets", "--max", "1", "-o", "json"))[0]
+print(f"   healthy workers before {len(healthy)}, the same ones after it {len(still & healthy)}")
+print(f"   newest release: {newest['status']}, {newest['description']}")
 assert still == healthy
+assert newest["status"] == "deployed"
+assert cluster.values("worker")["concurrency"] > 0
 print("PASS")

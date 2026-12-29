@@ -41,7 +41,7 @@ class FakeCluster:
     def values(self, part):
         return self.all_values()[part]
 
-    def configure(self, *settings, note=""):
+    def configure(self, *settings, note="", safe=True):
         changes = dict(s.split("=") for s in settings)
         if "api.poolSize" in changes:
             changes["api.poolSize"] = int(changes["api.poolSize"])

@@ -50,7 +50,9 @@ def bad_release(cluster: Cluster) -> None:
 def connections(cluster: Cluster) -> None:
     """A well meant change before a big sale: more pods with bigger pools."""
     if cluster.values("api")["poolSize"] != BAD_POOL:
-        cluster.configure(f"api.poolSize={BAD_POOL}", "api.autoscaling.minReplicas=6", note=NOTE)
+        # Someone in a hurry, without the test orders that a deploy places.
+        settings = [f"api.poolSize={BAD_POOL}", "api.autoscaling.minReplicas=6"]
+        cluster.configure(*settings, note=NOTE, safe=False)
 
 
 def worker_stop(cluster: Cluster) -> None:
@@ -180,7 +182,12 @@ def clear(cluster: Cluster) -> None:
 def main(*arguments: str) -> None:
     match arguments:
         case ["start", name] if name in FAULTS:
-            start(Cluster(), name)
+            try:
+                start(Cluster(), name)
+            except subprocess.CalledProcessError as error:
+                if name != "bad-release" or error.cmd[0] != "helm":
+                    raise
+                sys.exit("The test orders failed, and Helm brought the last release back.")
             print(f"Started: {name}. Undo it with `make fault-clear`.")
         case ["clear"]:
             clear(cluster := Cluster())

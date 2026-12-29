@@ -68,12 +68,18 @@ class Cluster:
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
-    def configure(self, *settings: str, timeout: str = "3m", note: str = "") -> None:
-        """Change chart values, keep the rest, and wait for the rollout."""
+    def configure(
+        self, *settings: str, timeout: str = "3m", note: str = "", safe: bool = True
+    ) -> None:
+        """Change chart values, keep the rest, and wait for the rollout.
+
+        A safe change places test orders at the end, and Helm rolls it back if they fail.
+        """
         flags = [flag for setting in settings for flag in ("--set", setting)]
         self.helm(
             "upgrade", "tickets", "deploy/chart", "--reuse-values", *flags,
             *(["--description", note] if note else []),
+            "--rollback-on-failure" if safe else "--no-hooks",
             "--wait", "--wait-for-jobs", "--timeout", timeout,
         )  # fmt: skip
 

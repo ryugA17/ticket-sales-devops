@@ -61,8 +61,17 @@ metadata: {name: api, namespace: default}
 spec: {replicas: $(k get deploy api -o jsonpath='{.spec.replicas}')}
 EOF
 fi
-helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
-  --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "$@" >/dev/null
+# Helm places test orders at the end. If they fail, the last release comes back. The first
+# install has none, so it stays as it is.
+ROLLBACK=()
+if helm status tickets >/dev/null 2>&1; then ROLLBACK=(--rollback-on-failure); fi
+if ! helm upgrade --install tickets deploy/chart -f deploy/chart/values-local.yaml \
+  --set image.tag="$TAG" --wait --wait-for-jobs --timeout 5m "${ROLLBACK[@]}" "$@" >/dev/null; then
+  echo "The deploy failed. If the test orders ran, they say:" >&2
+  k logs job/test-orders >&2 || true
+  helm history tickets --max 3 >&2
+  exit 1
+fi
 # Alerts during the first install are normal. The bot gets its token after it forgot them. The
 # marker is needed because the first run may stop halfway.
 if ! k get configmap incident-bot-ready >/dev/null 2>&1; then

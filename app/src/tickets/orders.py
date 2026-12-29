@@ -14,6 +14,9 @@ from psycopg.rows import class_row
 
 Status = Literal["pending", "confirmed", "failed"]
 
+# The event of the orders that a deploy places to test itself. Real events start at 1.
+TEST_EVENT = 0
+
 
 class EventNotFound(Exception):
     pass
@@ -149,6 +152,8 @@ def seat_mismatches(conn: Connection) -> list[SeatMismatch]:
             "SELECT e.id AS event_id, e.capacity, e.reserved, count(o.id) AS active"
             " FROM events e LEFT JOIN orders o"
             "   ON o.event_id = e.id AND o.status IN ('pending', 'confirmed')"
+            " WHERE e.id <> %s"
             " GROUP BY e.id HAVING count(o.id) <> e.reserved OR count(o.id) > e.capacity"
-            " ORDER BY e.id"
+            " ORDER BY e.id",
+            (TEST_EVENT,),
         ).fetchall()

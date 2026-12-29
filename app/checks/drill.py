@@ -22,7 +22,7 @@ from pathlib import Path
 
 import faults
 from cluster import Cluster
-from fake_bot import clean_up_when_stopped, fake_github, finish_cleanup
+from fake_bot import active_alerts, clean_up_when_stopped, fake_github, finish_cleanup
 from prometheus import prometheus
 from stack import ROOT
 from traffic import Traffic
@@ -34,8 +34,8 @@ CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 TOKEN = CONFIG / "ticket-sales" / "github-token"
 # For each fault the users and the commands of the runbook, with the parts to fill in.
 DRILLS = {
-    "bad-release": (20, ["helm history tickets",
-                         "helm rollback tickets <revision> --wait --wait-for-jobs"]),
+    # The test orders of the deploy fail, and Helm brings the last release back by itself.
+    "bad-release": (20, ["helm history tickets"]),
     # More than the workers can finish, so orders already pile up before this fault. With 100
     # users the connections run out as well, but no buyer notices.
     "connections": (200, ["helm history tickets",
@@ -119,7 +119,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         (i for i in issues() if i["number"] not in old), key=lambda i: i["number"]
     )
     timeline: list[tuple[float, str]] = []
-    opened = cleared = oldest = last = None
+    opened = cleared = oldest = last = refused = None
     fired, found = {}, []
     problem: Exception | None = None  # raised after the report, which matters most then
     if name == "node-lost":
@@ -137,24 +137,37 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
             try:
                 # Helm waits for a rollout, and the issue can open during that time.
                 fault = background.submit(faults.start, cluster, name)
-                seen = wait("an issue", lambda: new() or did_not_start(fault), limit=600)
+                fault.add_done_callback(
+                    lambda f: timeline.append((time.time(), "Helm is done, " + (
+                        "the change failed" if f.exception() else "the change is live")))
+                )  # fmt: skip
+                seen = wait(
+                    "an issue",
+                    lambda: new() or did_not_start(fault)
+                    or (name == "bad-release" and fault.done() and not active_alerts(prom)),
+                    limit=600,
+                )  # fmt: skip
                 if did_not_start(fault):
                     fault.result()
-                issue = new()[0]
-                opened = seen
-                if "created_at" in issue:  # GitHub shows it in the list some seconds later
-                    opened = datetime.fromisoformat(issue["created_at"]).timestamp()
-                alert = re.search(r"\w+$", issue["title"])[0]
-                timeline.append((opened, f"The issue opens: {issue['title']}"))
-                if real:
-                    github("PATCH", f"/{issue['number']}", {"assignees": ["ryugA17"]})
-                    timeline.append((time.time(), "Acknowledged: the issue is assigned"))
-                if fault.exception():
-                    timeline.append((time.time(), "Helm reports that the change failed"))
+                if name == "bad-release":
+                    assert fault.exception(), "the test orders let a bad release through"
+                    refused = test_orders_failed()
+                    timeline.append((refused, "The test orders fail, and Helm starts to roll back"))
+                if issue := next(iter(new()), None):
+                    opened = seen
+                    if "created_at" in issue:  # GitHub shows it in the list some seconds later
+                        opened = datetime.fromisoformat(issue["created_at"]).timestamp()
+                    timeline.append((opened, f"The issue opens: {issue['title']}"))
+                    if real:
+                        github("PATCH", f"/{issue['number']}", {"assignees": ["ryugA17"]})
+                        timeline.append((time.time(), "Acknowledged: the issue is assigned"))
+                    fault.exception()  # waits until Helm is done
                 if name == "node-lost":
                     timeline += moved_pods(began)
-                timeline += [(at, f"Runs `{command}`") for at, command in repair(alert, commands)]
-                timeline.append((time.time(), "The repair is done"))
+                if issue:
+                    alert = re.search(r"\w+$", issue["title"])[0]
+                    timeline += [(at, f"Runs `{did}`") for at, did in repair(alert, commands)]
+                    timeline.append((time.time(), "The repair is done"))
                 if name == "connections":  # now a load that the workers can finish
                     traffic.pause = 3
                 cleared = wait("no alert fires", lambda: not prom.firing(), limit=900)
@@ -214,8 +227,10 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         f"orders/s before {len(before) / (began - before[0][0]):.0f}, during the fault {rate:.0f}"
     )
     print(f"oldest pending order: {oldest or 0:.0f} s")
+    if refused:
+        print(f"time until the issue: {f'{opened - began:.0f} s' if opened else 'no issue'}")
     for what, end, limit in (
-        ("detect", opened, DETECT_LIMIT),
+        ("detect", refused or opened, DETECT_LIMIT),
         ("recover", cleared and max([cleared, *hurt[-1:]]), RECOVER_LIMIT),
     ):
         took = end - began if end else None
@@ -225,6 +240,12 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
         raise problem
     cluster.check_seats()
     assert not lost
+
+
+def test_orders_failed() -> float:
+    job = json.loads(cluster.kubectl("get", "job/test-orders", "-o", "json"))
+    [at] = [c["lastTransitionTime"] for c in job["status"]["conditions"] if c["type"] == "Failed"]
+    return datetime.fromisoformat(at).timestamp()
 
 
 def did_not_start(fault: Future) -> bool:
