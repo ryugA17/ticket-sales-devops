@@ -156,7 +156,7 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                 timeline += [(at, f"Runs `{command}`") for at, command in repair(alert, commands)]
                 timeline.append((time.time(), "The repair is done"))
                 if name == "connections":  # now a load that the workers can finish
-                    traffic.pause = 2
+                    traffic.pause = 3
                 cleared = wait("no alert fires", lambda: not prom.firing(), limit=900)
                 closed = wait(
                     "every issue closes",
@@ -169,6 +169,9 @@ def drill(name: str, issues: Callable[[], list[dict]], real: bool) -> None:
                 problem = error
         try:
             wait("every order is paid", lambda: cluster.query(unpaid) == [("0",)], limit=300)
+        except Exception as error:
+            problem = problem or error
+        try:
             window = f"[{int(time.time() - began)}s:5s]"
             fired = prom.alerts_since(began, "firing")
             oldest = prom.number(
