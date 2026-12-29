@@ -1,4 +1,4 @@
-.PHONY: pause resume laptop github-token outside-check outside-check-stop incidents planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
+.PHONY: fault fault-clear drill drain pause resume laptop github-token outside-check outside-check-stop incidents planned-sale prepare-sale end-sale lock-time sell-out capacity autoscale alerts quiet screenshot test-alerts dashboard up down image lint test live baseline live-cluster rollbacks baseline-cluster worker-rate scan
 
 TRIVY := aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
@@ -68,6 +68,18 @@ incidents:       ## Alerts to issues with GitHub, the bot and Prometheus down. U
 
 laptop:          ## The outside check as a service: a rejected token, pause and resume. Uses a fake GitHub. Needs make up
 	cd app && uv run python -u checks/laptop.py
+
+fault:           ## Start a drill: make fault NAME=bad-release, connections, worker-stop or node-lost
+	cd app && uv run python checks/faults.py start $(NAME)
+
+fault-clear:     ## Undo any drill. Safe to repeat
+	cd app && uv run python checks/faults.py clear
+
+drill:           ## A whole drill with load and times: make drill NAME=... Opens a real issue. ARGS=--fake does not
+	cd app && uv run python -u checks/drill.py $(NAME) $(ARGS)
+
+drain:           ## Drain an app node during sales. The disruption budget keeps an API pod ready. Needs make up
+	cd app && uv run python -u checks/drain.py
 
 quiet:           ## No alert fires during a normal run, a deploy and a rollback. Needs make up
 	cd app && uv run python -u checks/quiet.py

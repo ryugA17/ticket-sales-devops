@@ -8,13 +8,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from cluster import Cluster
-from prometheus import prometheus
+from prometheus import Prometheus, prometheus
 from stack import ROOT
 
 sys.path.append(str(ROOT / "app" / "tests"))
 from fake_github import FakeGitHub
 
 TOKEN = "not-a-real-token"
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 FORGET = """
 import sys, time
 from pathlib import Path
@@ -36,9 +37,7 @@ def refuse_outside_check() -> None:
 @contextmanager
 def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
     """The fake GitHub and the name of the repository in it."""
-    # A closed terminal or a `kill` must clean up as well.
-    for name in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, _stop)
+    clean_up_when_stopped()
     normal = cluster.values("incidentBot")
     if normal["repository"].startswith("check/"):
         sys.exit("An earlier check left the bot on a fake GitHub. Run `make up` first.")
@@ -62,6 +61,7 @@ def fake_github(cluster: Cluster) -> Iterator[tuple[FakeGitHub, str]]:
         _wait_until_quiet("GitHubTokenRejected")  # the fake GitHub ends it
         yield github, repository
     finally:
+        finish_cleanup()
         try:
             _wait_until_quiet()
         finally:
@@ -81,19 +81,36 @@ def forget_faults(cluster: Cluster, repository: str, *also_saved: str) -> None:
     )
 
 
+def clean_up_when_stopped() -> None:
+    """Ctrl+C, a closed terminal and a `kill` all run the `finally` blocks, and only once."""
+    for name in STOP_SIGNALS:
+        signal.signal(name, _stop)
+
+
 def _stop(*_: object) -> None:
-    for name in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, signal.SIG_IGN)  # a second signal must not stop the cleanup
+    finish_cleanup()
     sys.exit("stopped")
 
 
+def finish_cleanup() -> None:
+    """From here on, a signal must not stop the cleanup halfway."""
+    for name in STOP_SIGNALS:
+        signal.signal(name, signal.SIG_IGN)
+
+
 def _wait_until_quiet(alert: str = "") -> None:
-    """Wait until this alert, or any alert, no longer fires."""
+    """Wait until this alert no longer fires, or until no alert fires or is about to."""
     with prometheus() as prom:
         deadline = time.monotonic() + 300
-        while firing := prom.firing() & {alert} if alert else prom.firing():
-            assert time.monotonic() < deadline, f"still firing: {firing}"
+        while active := prom.firing() & {alert} if alert else _active(prom):
+            assert time.monotonic() < deadline, f"still active: {active}"
             time.sleep(2)
+
+
+def _active(prom: Prometheus) -> set[str]:
+    names = {metric["alertname"] for metric, _ in prom.query("ALERTS")}
+    # Without the heartbeat, Prometheus has not evaluated its rules yet.
+    return names - {"AlwaysFiring"} if "AlwaysFiring" in names else {"no heartbeat"}
 
 
 if __name__ == "__main__":

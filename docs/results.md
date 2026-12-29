@@ -364,3 +364,37 @@ The webhook of the bot has no password, so a program inside the cluster could se
 - Test faults could become real issues, for example when the terminal was closed during a test. The tests now use a fake GitHub and clean up after a signal, and `make up` repairs what a hard kill leaves.
 - `make up` named the image after 12 characters of its hash. One hash had only digits. Helm read it as a number, changed it, and no new pod could start. This was possible since PR2, in about 1 of 280 builds. The name now starts with `build-`.
 - The rollback check failed once because of container restarts. `make pause` had caused them. The check now counts only restarts that happen while it runs.
+
+## PR8 incident drills, 28 December 2026 UTC
+
+The local cluster, with real faults during sales and real GitHub issues. Each row is one run. A script did each repair with commands from the runbook only and without a pause to think, so a person needs longer.
+
+| Drill | Time to detect | Time to recover | Failed requests before retries | Accepted orders lost |
+| --- | --- | --- | --- | --- |
+| [Bad release](incidents/bad-release.md) | 96 s | 225 s | 17,665 of 51,563 | 0 of 37,884 |
+| [Connections run out](incidents/connections.md) | 86 s | 231 s | 186 of 174,422 | 0 of 204,704 |
+| Connections run out, after the fix | 96 s | 255 s | 190 of 164,214 | 0 of 194,621 |
+| [Workers stop](incidents/worker-stop.md) | 100 s | 139 s | 0 of 37,983 | 0 of 41,976 |
+| Workers stop, second run | 111 s | 226 s | 0 of 53,713 | 0 of 57,682 |
+| [Node lost](incidents/node-lost.md) | 137 s | 176 s | 0 of 43,631 | 0 of 47,599 |
+
+The node was stopped cleanly with `docker stop`, which is not a power cut. Why the second backlog took longer to clear is unexplained. The time to detect ends when GitHub created the issue. An earlier version of this table had 4 to 10 seconds more, because the script saw each issue later.
+
+The targets are 5 minutes to detect and 15 minutes to recover. No drill missed them. Each drill opened an issue, and every issue closed. The fix added an alert that names the missing connections. In 2 of 3 later rehearsals it was the second alert, after HighLatency. The seat counts were correct each time. The connection drill ran with 200 users and the others with 20.
+
+A failed request is not a lost order. The buyer got no order and no seat was taken. In the bad release drill 17,661 buyers had no order after one retry, and in the connection drill 32 and 9.
+
+**Disruption budget.** `make drain` puts every API pod on one node and drains it during sales, with retries off. In the last run the budget held back an API pod 6 times, at least 3 API pods stayed ready, and 0 of 5,484 orders failed. An earlier run with 2 API pods had 0 failures in 3,333 orders and at least 1 ready pod.
+
+**Other checks on the final code**
+
+- All 150 tests pass, and 20 of 20 full background runs passed after the fix below, with the 148 tests of that time. One full run in the first round had one failure, and its name was not kept. In 20 more full runs, all started in the background, the same single test failed every time: `test_the_sale_always_ends[SIGINT--2]`. A shell starts background jobs with Ctrl+C ignored, and the test needs Ctrl+C. It failed in 5 of 5 background runs and passed in 5 of 5 foreground runs. The first failure was also a background run, so this explains it. The test is fixed. The product was not affected.
+- Every fault can be started twice and cleared twice on the cluster. A drill that is killed puts the system back.
+- Every alert fired for its real fault and cleared. DatabaseConnectionsHigh is not in `make alerts`. Its real fault is the connection drill.
+- A normal run, a deploy and a rollback raised no alert, with 36,317 orders, 0 failed requests and 0 lost orders.
+
+**Mistakes found on the way**
+
+- The first rehearsal of the bad release rolled the bot back to the real GitHub and opened a real issue, [#9](https://github.com/ryugA17/ticket-sales-devops/issues/9). A rehearsal now rolls back to the release with the fake one.
+- The first rehearsal of the lost node stopped a node without an API pod, so it proved little. The drill now spreads the pods first.
+- The first version of `make fault-clear` saved the number of the good release. A review showed that it could later undo a newer deploy. It now looks for the release of the drill in the Helm history.

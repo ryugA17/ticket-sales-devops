@@ -72,6 +72,8 @@ def planned_sale(tmp_path):
             env=os.environ
             | {"STATE": str(state), "MODE": mode, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
             capture_output=True, text=True, timeout=30,
+            # A shell starts background jobs with Ctrl+C ignored, and children inherit that.
+            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )  # fmt: skip
         return result, json.loads(state.read_text())
 

@@ -69,7 +69,6 @@ app/              API, worker, migrations, tests, Dockerfile
 deploy/chart/     Helm chart, values files, alert rules, dashboards
 infra/            one Terraform stack: network, EC2 with k3s, ECR, GitHub OIDC role
 load/             Locust users and stepped load profile
-incident/         fault scripts (the incident bot is in app/)
 docs/runbooks/    one per alert
 docs/incidents/   one report per drill
 Makefile          up, down, test, load, fault, cloud-up, cloud-down
@@ -203,8 +202,8 @@ Files: `values-aws.yaml`, `.github/workflows/deploy.yml`, `Makefile`
 - [ ] If the apply is skipped, PR7 ships the workflow and the kind rollback test, marked as never run on AWS.
 
 ### PR8. Incident drills
-Files: `incident/faults/`, `docs/incidents/`, `README.md`
-- [ ] `make fault NAME=...` starts each drill, and `make fault-clear` always restores the system.
+Files: `app/checks/faults.py`, `app/checks/drill.py`, `app/checks/drain.py`, `docs/incidents/`
+- [x] `make fault NAME=...` starts each drill, and `make fault-clear` always restores the system.
 
 | Drill | Where | Expected response |
 | --- | --- | --- |
@@ -213,11 +212,11 @@ Files: `incident/faults/`, `docs/incidents/`, `README.md`
 | Worker stops and orders pile up | Local | Restore the worker, then scale it to clear the backlog |
 | A node is lost during a sale | Local | `docker stop` an app worker, never the `infra` node with Prometheus, Alertmanager, the bot and Postgres. Pods restart on the other app worker, then the node returns |
 
-- [ ] Each drill gets a report with a timeline, user impact, root cause, time to detect, time to recover, and follow-up issues. At least one follow-up is fixed and the drill is run again.
-- [ ] Test the disruption budget separately with `kubectl drain` on an app worker during traffic. A stopped node does not use the budget.
-- [ ] Unit: each fault script can run twice and clear twice safely.
-- [ ] Live: each drill opens an incident, and someone can recover using only the runbook.
-- [ ] Perf: detection within 5 minutes and recovery within 15 minutes. Misses are reported as misses.
+- [x] Each drill gets a report with a timeline, user impact, root cause, time to detect, time to recover, and follow-up issues. At least one follow-up is fixed and the drill is run again.
+- [x] Test the disruption budget separately with `kubectl drain` on an app worker during traffic. A stopped node does not use the budget.
+- [x] Unit: each fault script can run twice and clear twice safely.
+- [x] Live: each drill opens an incident, and a script recovers with commands from the runbook only. A person has not tried it yet.
+- [x] Perf: detection within 5 minutes and recovery within 15 minutes. Misses are reported as misses.
 
 ### README, last
 - [ ] Show the architecture, scaling results, drill results and how to run everything, using the wording in the zero cost rules.

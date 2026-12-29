@@ -57,12 +57,13 @@ class Cluster:
 
     def helm(self, *args: str) -> str:
         # A signal waits until Helm is done. Helm stopped halfway leaves the release locked.
+        # The terminal signals its whole session, so Helm gets its own.
         signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
         before = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             return subprocess.run(
                 ["helm", "--kube-context", CONTEXT, *args],
-                check=True, text=True, stdout=subprocess.PIPE, cwd=ROOT,
+                check=True, text=True, stdout=subprocess.PIPE, cwd=ROOT, start_new_session=True,
             ).stdout  # fmt: skip
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, before)
@@ -76,9 +77,14 @@ class Cluster:
             "--wait", "--wait-for-jobs", "--timeout", timeout,
         )  # fmt: skip
 
+    def all_values(self, revision: int = 0) -> dict:
+        """The chart values of a release. Without a number, of the newest."""
+        which = ["--revision", str(revision)] if revision else []
+        return json.loads(self.helm("get", "values", "tickets", "--all", "-o", "json", *which))
+
     def values(self, part: str) -> dict:
         """The chart values in use for one part of the app."""
-        return json.loads(self.helm("get", "values", "tickets", "--all", "-o", "json"))[part]
+        return self.all_values()[part]
 
     def query(self, sql: str) -> list[tuple[str, ...]]:
         """Rows as text, because they come from psql."""
@@ -110,7 +116,7 @@ class Cluster:
         restarted = [
             f"{pod}/{s['name']}: {s['restartCount']} restarts, last {s['lastState']}"
             for pod, s in containers
-            if s["lastState"] and s["lastState"]["terminated"]["finishedAt"] >= BEGAN
+            if s["lastState"] and (s["lastState"]["terminated"]["finishedAt"] or "") >= BEGAN
         ]
         # The kernel's counters. They also see a killed child process that restarts no container.
         read = "find /sys/fs/cgroup -path '*-pod*.slice/memory.events' | xargs grep -h '^oom_kill '"
