@@ -151,7 +151,6 @@ finally:
 print(f"   healthy workers before {len(healthy)}, the same ones after it {len(still & healthy)}")
 print(f"   newest release: {newest['status']}, {newest['description']}")
 assert still == healthy
-# Helm rolled back by itself. On a slow machine 20 seconds may be too short for it to finish.
-assert newest["revision"] == int(good) + 2, newest
-assert newest_release()["status"] == "deployed" and cluster.values("worker")["concurrency"]
+# Read before the repair above, so only Helm's own rollback passes. It takes about 4 of the 20 s.
+assert (newest["status"], newest["description"]) == ("deployed", f"Rollback to {good}")
 print("PASS")
